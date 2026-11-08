@@ -64,4 +64,5 @@ dependencies {
     // compile time, so the class must be on the classpath. transitive=false: AE2 drags a large tree
     // and nothing here touches any of it.
     compileOnly('com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-1050-GTNH:dev') { transitive = false }
+    compileOnly('com.github.GTNewHorizons:NewHorizonsCoreMod:2.9.99:dev') { transitive = false }
 }

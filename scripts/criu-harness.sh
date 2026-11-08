@@ -6,7 +6,9 @@
 # into the live PropertyManager, and continues into a completely normal cold-boot code path.
 #
 # Usage: criu-harness.sh <server-dir> <images-dir> checkpoint
+#        (PROBE_EXTRA_ARGS: JVM flags baked into the image, e.g. -Dgtnhdet.oiltrace=true)
 #        criu-harness.sh <server-dir> <images-dir> run <seed> <order> <out.json> [radius]
+#        (PROBE_SETTLETICKS=N: block tick passes after the walk, see DeferredWorldWork)
 #
 # Requires: criu with `setcap cap_checkpoint_restore,cap_sys_ptrace+eip` (or root), worldgenprobe >= 0.3.
 # Restores run inside fresh user+pid+net namespaces (unshare -Urpfn): the image's original PID is
@@ -61,6 +63,7 @@ EOF
   ulimit -n "$(ulimit -Hn)"
   setsid "$JAVA_BIN" $JAVA_ARGS \
     -Xmx"${PROBE_XMX:-6G}" -Xms"${PROBE_XMX:-6G}" -XX:-UsePerfData \
+    ${PROBE_EXTRA_ARGS:-} \
     -Dprobe.criu="$CTL" -Dprobe.order=rows -Dprobe.radius=4 -Dprobe.out=placeholder.json \
     -Dfml.readTimeout=180 -Dfml.queryResult=confirm \
     -jar "$LAUNCH_JAR" nogui < /dev/null > "$IMAGES_DIR/boot.log" 2>&1 &
@@ -135,8 +138,8 @@ run)
   fi
   rm -rf World world
   rm -f "$OUT"
-  printf '{"seed": %s, "order": "%s", "radius": %s, "out": "%s", "search": "%s", "dim0only": "%s", "nohash": "%s"}\n' \
-    "$SEED" "$ORDER" "$RADIUS" "$OUT" "${PROBE_SEARCH:-false}" "${PROBE_DIM0ONLY:-false}" "${PROBE_NOHASH:-false}" > "$CTL/go.json"
+  printf '{"seed": %s, "order": "%s", "radius": %s, "out": "%s", "search": "%s", "dim0only": "%s", "nohash": "%s", "settleticks": "%s"}\n' \
+    "$SEED" "$ORDER" "$RADIUS" "$OUT" "${PROBE_SEARCH:-false}" "${PROBE_DIM0ONLY:-false}" "${PROBE_NOHASH:-false}" "${PROBE_SETTLETICKS:-false}" > "$CTL/go.json"
   T0=$(date +%s)
   # Foreground restore in the INIT namespaces: the image's original PID is free because checkpoint
   # kills the dumped tree, and the file caps on criu only work fully in the init userns (namespaced

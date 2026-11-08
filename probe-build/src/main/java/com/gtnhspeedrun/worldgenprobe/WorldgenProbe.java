@@ -196,6 +196,17 @@ public class WorldgenProbe {
         }
     }
 
+    /**
+     * Run the load-time diagnostics, take the pre-server loot snapshot, and with {@code -Dprobe.criu} wait at the CRIU
+     * barrier for {@code go.json}.
+     *
+     * <p>
+     * {@code go.json} sets the seed and the probe properties of the restored run: order, radius, output, search, dim,
+     * dim0only, nohash and settleticks.
+     *
+     * @throws IllegalStateException when the barrier cannot write {@code ready} or read {@code go.json}, or when
+     *                               {@code go.json} has no {@code "seed"} (expected {@code {"seed": -777, ...}})
+     */
     @Mod.EventHandler
     public void loadComplete(FMLLoadCompleteEvent event) {
         // -Dprobe.escbench=<path>: client-only ESC-menu driver (see EscBench). Behind a side check so the
@@ -275,10 +286,11 @@ public class WorldgenProbe {
             setOrClear("probe.dim", jsonField(json, "dim"));
             setOrClear("probe.dim0only", jsonField(json, "dim0only"));
             setOrClear("probe.nohash", jsonField(json, "nohash"));
+            setOrClear("probe.settleticks", jsonField(json, "settleticks"));
             injectLevelSeed(seed);
             LOG.info("[probe] CRIU resume: level-seed={} order={} out={}", seed, jOrder, jOut);
         } catch (Exception e) {
-            throw new RuntimeException("[probe] CRIU barrier failed", e);
+            throw new IllegalStateException("[probe] CRIU barrier failed", e);
         }
     }
 
@@ -2023,6 +2035,7 @@ public class WorldgenProbe {
             LOG.info("[probe] randstate {}", sb);
         }
         LOG.info("[probe] generation done in {} ms, hashing…", System.currentTimeMillis() - t0);
+        DeferredWorldWork.reportAndSettle(world, new DeferredWorldWork.Window(cx, cz, radius));
         // Live-path vein selections, next to the report. See OreVeinTableDump.dumpVeinCache.
         OreVeinTableDump.dumpVeinCache(new File(out + ".veincache.json"));
 

@@ -9,6 +9,7 @@ import org.apache.logging.log4j.Logger;
 
 import com.gtnewhorizon.gtnhmixins.ILateMixinLoader;
 import com.gtnewhorizon.gtnhmixins.LateMixin;
+import com.gtnhspeedrun.determinism.worldgen.GenTrace;
 import com.gtnhspeedrun.determinism.worldgen.GtOrePin;
 import com.gtnhspeedrun.determinism.worldgen.NetherPopulateRng;
 import com.gtnhspeedrun.determinism.worldgen.OracleRngGuard;
@@ -17,6 +18,11 @@ import com.gtnhspeedrun.determinism.worldgen.OracleRngGuard;
 public class LateMixinLoader implements ILateMixinLoader {
 
     private static final Logger LOG = LogManager.getLogger(GtnhDeterminism.MODID);
+
+    private static final String GT_STONE = "gregtech.common.WorldgenStone";
+    private static final String GT_WORLDGENERATOR = "gregtech.common.GTWorldgenerator";
+    private static final String STONE_EXECUTE_DESCRIPTOR = "(Lnet/minecraft/world/World;Ljava/util/Random;"
+        + "Ljava/lang/String;IILnet/minecraft/world/chunk/IChunkProvider;Lnet/minecraft/world/chunk/IChunkProvider;)Z";
 
     /**
      * F4 has two implementations because GregTech rewrote the probe that F4 corrects twice, and only the first and last
@@ -197,6 +203,27 @@ public class LateMixinLoader implements ILateMixinLoader {
                 mixins.add("worldgen.DungeonAttemptTraceMixin");
             }
         }
+        // the handlers branch on gtnhdet.oilpin and gtnhdet.stonepin, so both arms of an A/B are one jar
+        if (loadedMods.contains("dreamcraft")) {
+            mixins.add("worldgen.OilGenPinMixin");
+        }
+        final boolean stoneShape = loadedMods.contains("gregtech") && hasSupportedStoneShape();
+        if (stoneShape) {
+            mixins.add("worldgen.GtStonePinMixin");
+        }
+        // diagnostics with no change to the world. Each diagnostic is registered only under the flag of the diagnostic
+        if (GenTrace.OIL && loadedMods.contains("dreamcraft")) {
+            mixins.add("worldgen.OilGenTraceMixin");
+        }
+        if (GenTrace.STONE && stoneShape) {
+            mixins.add("worldgen.GtStoneTraceMixin");
+        }
+        if (GenTrace.STONE && ClassShape.hasMember(GT_WORLDGENERATOR, "PENDING_TASKS")) {
+            mixins.add("worldgen.GtQueueTraceMixin");
+        }
+        if (GenTrace.DEEPSLATE && loadedMods.contains("etfuturum")) {
+            mixins.add("worldgen.EtFuturumRedoTraceMixin");
+        }
         // The determinism guarantee is only as wide as the set of mixins that actually loaded, so say what that set
         // is. Every mixin here binds with require >= 1, so anything listed either applied or brought the game down.
         LOG.info("{} worldgen mixins selected for this pack: {}", mixins.size(), mixins);
@@ -204,5 +231,17 @@ public class LateMixinLoader implements ILateMixinLoader {
         NetherPopulateRng.logState();
         OracleRngGuard.logState();
         return mixins;
+    }
+
+    /**
+     * True for the {@code WorldgenStone} shape that {@code GtStonePinMixin} binds to, checked on GT 5.09.54.265 (pack
+     * 2.9.0). In GT 5.09.51.482 (pack 2.8.4), {@code validStoneSeeds} is a {@code Hashtable} and
+     * {@code executeWorldgen} has one more {@code int} parameter, so the stone fix is off there.
+     */
+    private static boolean hasSupportedStoneShape() {
+        final boolean supported = ClassShape.hasMember(GT_STONE, "Long2ObjectOpenHashMap")
+            && ClassShape.hasMember(GT_STONE, STONE_EXECUTE_DESCRIPTOR);
+        if (!supported) LOG.warn("gtStoneShape.unsupported stonepin=off gregtech={}", GtOreShape.installedGregTech());
+        return supported;
     }
 }

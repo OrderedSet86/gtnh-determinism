@@ -56,6 +56,8 @@ the same seed. Realistic-World-Gen-2 (RWG2) adds `RWG2` and
 | Roguelike Dungeons | Position, placement and decoration read live terrain, hash-ordered sets and clock-seeded shuffles, and dungeons wrote into neighbour chunks in approach order | Position, layout, decoration and chest contents are a pure function of the seed; cross-chunk writes applied after each chunk's own decoration |
 | LootGames | Puzzle-room cracked-wall/broken-lamp variants rolled off a static clock-seeded `Random` | Room cosmetics seed-stable (minigame rewards are gameplay-time and untouched) |
 | RWG and RWG2 | One per-chunk `Random` for structures, lakes, dungeons, ores and decoration, with terrain-gated draws throughout; `Math.random()` big trees | Ore pass and decoration reseeded from seed and chunk; each decorator seeded from its position; big trees rolled from the seed; dungeon attempts forked per chunk. Jars up to 0.14.0 never bound the RWG decorator fixes and removed every Wood Hills big oak (see the [results](results/2026-10-31-rwg2-continents/README.md)) |
+| GT New Horizons core mod (oil) | The deposit roll was seeded from a position drawn off the shared populate `Random` after every other listener, so a whole deposit existed on one chunk order only. The sphere and spout code read the live world, and the sphere's writes reached up to 4x4 chunks | Position from seed and chunk, virgin-terrain reads, writes applied at the end of each target chunk's generation. Rows vs spiral, radius 16, five seeds on 2.9.0: 0 differing oil blocks (was up to 18,195). `-Dgtnhdet.oilpin=false` restores stock. Spouts still flow after generation. Route maps are made before the flow ([results](results/2026-11-07-oil-and-stone-replacements/README.md)) |
+| GregTech (stone blobs) | Each chunk near a granite/basalt/marble blob ran the blob's air probe at a different column, and after a kill no part of the blob was placed in chunks populated after the kill. Where dirt, gravel or tuff pockets and blobs overlapped, the block written first stayed | Air probe reads virgin terrain at the centre column of every chunk within reach of the blob and kills the blob if any is air, decision cache cleared per world seed, blob replaces pocket blocks on virgin stone. Rows vs spiral, radius 16, five seeds on 2.9.0: 332 to 5,184 differing GT stone blocks (was 6,815 to 26,941). 2.9.0 only. `-Dgtnhdet.stonepin=false` restores stock |
 | TinkersConstruct | Slime islands sized/shaped by a clock-seeded field (`rand`/`random` shadowing bug) | Slime islands seed-stable |
 | BiomesO'Plenty | Flora picked with `Math.random()` over an identity-ordered HashMap, shifting the shared decoration stream | Flora + downstream dirt/gravel patches seed-stable |
 | ProjectRed | Lily colors (dye yield!) rolled clock-random at worldgen | Lily colors derived from seed+position |
@@ -74,6 +76,13 @@ What a player can get compared with stock:
   tables like the rest of the world, so HungerOverhaul's 1-32 marshmallow stacks are now 1-2. The bonus
   chest is not changed.
 - **Barrows:** about 0.5 → 1.4 per seed (+209%, p=0.0002, 24 seeds at radius 30).
+- **GT stone blobs (2.9.0):** about 5% fewer black granite, red granite, marble and basalt blocks (-5.2%, 95%
+  interval -8.6% to -1.4%, 12 seeds at radius 16). A blob is cancelled whole when the centre column of any chunk
+  within reach of the blob is air at the blob's bottom on virgin terrain. On stock, the parts placed before
+  the cancel stay. Inside a blob, dirt, gravel and tuff pockets on virgin stone are replaced by the blob
+  ([results](results/2026-11-07-oil-and-stone-replacements/README.md#gt-stone-rules)).
+- **Oil:** about 5% more oil per deposit (40 seeds, paired, higher on 38 of them). Deposits move with the
+  re-rolled seed, and the expected number of deposits is the same as on stock.
 - **Villagers:** some villages get 1 more villager than on stock. Stock lost one villager from a
   two-villager building that crosses a chunk border, depending on which side generated first.
 
@@ -113,7 +122,7 @@ host stone.
 |---|---|---|
 | decoration (grass/flowers/trees/hives) | 38,856 | Four populate-`Random` consumers move with load order: Railcraft/NHCore geodes, TiC + NHCore surface ores, Forestry wild hives and Botania flowers. [docs/populate-stream-census.md](docs/populate-stream-census.md) |
 | deep dirt/gravel/stone patches | 7,574 | 97.8% is RWG `WorldGenMinable` dirt pockets; ~21,600 blocks counting knock-ons ([attribution](results/2026-09-06-dirt-gravel-attribution/README.md)) |
-| GT stone-layer blobs (granite/stone) | 7,468 | Not moved by the jar at all; grows 7% when dirt pockets are removed |
+| GT stone-layer blobs (granite/stone) | 7,468 | Daily build, so before the stone fix. On 2.9.0, blob extent and pocket order are fixed by the jar. 2.8.4 is unchanged ([results](results/2026-11-07-oil-and-stone-replacements/README.md)) |
 | sand/gravel/clay/fluid settling | 6,087 | Tick timing; includes clay and every `*↔gravel` transition |
 | EtFuturum deepslate band | 4,582 | Was 192,495. 93% of the rest follows the dirt pockets |
 | GT / mod ore placement | 2,952 | Per-block placement only; vein identity is exact (0 differing regions). `OreManager.setOreForWorldGen` reads the live world at every write, mostly giving the same ore in a different host stone. Over half follows the dirt pockets |
