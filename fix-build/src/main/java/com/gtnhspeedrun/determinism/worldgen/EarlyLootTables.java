@@ -10,45 +10,13 @@ import net.minecraftforge.common.ChestGenHooks;
 
 import com.gtnhspeedrun.determinism.GtnhDeterminism;
 
+import cpw.mods.fml.common.event.FMLServerAboutToStartEvent;
+
 /**
- * F9: applies TooMuchLoot's category rewrites BEFORE the first chunk of a world is generated, so that one loot
- * table serves the whole world.
- *
- * <p>
- * Stock order on a dedicated server is {@code handleServerAboutToStart} then {@code loadAllWorlds} — which
- * constructs the {@code WorldServer}, searches for a spawn point and preloads a 25x25-chunk region — and only
- * then {@code FMLServerStartingEvent}, where TooMuchLoot replaces whole {@code ChestGenHooks} categories. In
- * 1.7.10 a chest is filled at the moment it is placed, so every chest inside the spawn preload keeps the
- * pre-rewrite table forever while every later chest uses the post-rewrite one. Ten categories differ;
- * {@code villageBlacksmith} goes from 60 entries rolling 3-9 stacks to 118 entries rolling 4-11.
- *
- * <p>
- * That split is an accident of boot ordering, not a design. TooMuchLoot's XML is what the pack intends, so the
- * fix is to make it the only table rather than to model two of them. Note the consequence: HungerOverhaul's
- * runtime food injection lands in the pre-rewrite table and TooMuchLoot replaces the category wholesale, so the
- * 1-32 marshmallow stacks that only existed inside the spawn preload no longer occur anywhere.
- *
- * <p>
- * {@link #apply()} mirrors {@code TooMuchLoot.serverStarting} exactly — snapshot the current table into
- * {@code lootTableCache}, publish {@code chestGenCategories}, then {@code ChestLootLoader.loadFiles} — minus the
- * {@code /chestloot} command registration, which needs the event object and is done by the mixin that suppresses
- * the duplicate run. Suppression is required rather than cosmetic: {@code loadFiles} is idempotent for
- * {@code OVERRIDE} groups (it {@code putAll}s fresh {@code ChestGenHooks} objects) but not for {@code ADD} ones,
- * which call {@code getInfo(category).addItem} against the live table and would duplicate every entry on a second
- * pass. GTNH ships 16 groups, all {@code OVERRIDE}, but a user's own XML need not be.
- *
- * <p>
- * {@code bonusChest} is deliberately exempt. It is not part of the preload split: the bonus chest is filled during
- * {@code WorldServer} construction ({@code createSpawnPosition} to {@code createBonusChest}), which stock reaches
- * before {@code FMLServerStartingEvent} on both sides, so stock always rolls it from the pre-rewrite table. Moving
- * the rewrite to the head of {@code loadAllWorlds} puts it ahead of that constructor too, which would hand a
- * one-shot world-creation gift TooMuchLoot's nerfed category — a balance change stock never made and F9 was never
- * meant to make. So the category is put back to its pre-rewrite state here and TooMuchLoot's version is installed
- * later, at the exact point its own handler would have run. Both the item list and the roll count travel with it.
- *
- * <p>
- * All access is reflective and every failure leaves {@link #consumeApplied()} false, which lets TooMuchLoot's own
- * handler run unchanged. The worst outcome of a break here is the stock split, not a crash.
+ * F9: loads the loot XML of TooMuchLoot 4.3.0 at the head of {@code loadAllWorlds}, so the chests of the spawn preload
+ * and the chests generated later roll one table. {@code bonusChest} keeps the stock table until
+ * {@link #installDeferredBonusChest()}. On TooMuchLoot 4.3.1 and later, TooMuchLoot loads the XML before
+ * {@code loadAllWorlds}, and {@link #apply()} doesn't change a table.
  */
 public final class EarlyLootTables {
 
@@ -67,6 +35,9 @@ public final class EarlyLootTables {
 
     /** TooMuchLoot's {@code bonusChest}, held back until its own handler would have installed it. */
     private static ChestGenHooks deferredBonusChest;
+
+    // set by apply(), true when the serverAboutToStart() handler of TooMuchLoot loaded the XML before loadAllWorlds
+    private static boolean appliedByTooMuchLoot;
 
     private EarlyLootTables() {}
 
@@ -108,10 +79,10 @@ public final class EarlyLootTables {
     }
 
     /**
-     * Installs TooMuchLoot's {@code bonusChest} category, which {@link #apply()} held back so that the bonus chest
-     * itself could be filled from the pre-rewrite table as stock does. Called from the mixin on TooMuchLoot's own
-     * handler, so the category changes over at exactly the point stock changes it — anything reading
-     * {@code bonusChest} after server start, such as {@code /chestloot}, still sees the pack's table.
+     * Puts the {@code bonusChest} category of TooMuchLoot from {@code deferredBonusChest} in the live table. Call in
+     * the {@code FMLServerStartingEvent} handler of TooMuchLoot. In stock, {@code TooMuchLoot.serverStarting} of
+     * version 4.3.0 writes the category to the live table. After that handler, {@code bonusChest} has the table of the
+     * pack XML, and {@code /loot} reads that table.
      *
      * <p>
      * Consuming resets the held value, so a server start that never deferred cannot install a stale table from an
@@ -152,12 +123,13 @@ public final class EarlyLootTables {
         try {
             applyInner();
         } finally {
-            activeLatch = applied;
+            activeLatch = applied || appliedByTooMuchLoot;
         }
     }
 
     private static void applyInner() {
         applied = false;
+        appliedByTooMuchLoot = false;
         deferredBonusChest = null;
         if (!enabled()) {
             GtnhDeterminism.LOG.info(
@@ -170,6 +142,18 @@ public final class EarlyLootTables {
             main = Class.forName(TML_MAIN);
         } catch (ClassNotFoundException notInstalled) {
             return; // no TooMuchLoot: there is no split to close
+        }
+        if (hasServerAboutToStartHandler(main)) {
+            try {
+                final Field failedField = main.getDeclaredField("failed");
+                failedField.setAccessible(true);
+                appliedByTooMuchLoot = !failedField.getBoolean(null);
+            } catch (ReflectiveOperationException e) {
+                GtnhDeterminism.LOG.warn("earlyLoot.failedFlagUnreadable error={}", e.toString());
+            }
+            GtnhDeterminism.LOG
+                .info("earlyLoot.skipped reason=tooMuchLootAppliesBeforeWorldLoad applied={}", appliedByTooMuchLoot);
+            return;
         }
         try {
             if (getStaticBoolean(main, "failed")) {
@@ -254,6 +238,15 @@ public final class EarlyLootTables {
             applied = false;
             GtnhDeterminism.LOG
                 .error("Could not apply TooMuchLoot before world load — spawn-region loot split not closed", t);
+        }
+    }
+
+    private static boolean hasServerAboutToStartHandler(Class<?> main) {
+        try {
+            main.getMethod("serverAboutToStart", FMLServerAboutToStartEvent.class);
+            return true;
+        } catch (NoSuchMethodException e) {
+            return false;
         }
     }
 

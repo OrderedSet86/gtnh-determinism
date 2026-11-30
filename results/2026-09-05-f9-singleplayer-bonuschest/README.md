@@ -73,9 +73,10 @@ Broadsword.
 
 **Fix:** `EarlyLootTables` restores the pre-rewrite `bonusChest` after `loadFiles` and hands
 TooMuchLoot's version to `TooMuchLootServerStartingMixin`, which runs at exactly the point stock
-TooMuchLoot would have applied. The category is therefore pre-rewrite for the bonus chest and
-TooMuchLoot's from server start onward, which is stock's behaviour in both windows — `/chestloot`
-and anything else reading the category after boot still sees the pack's table.
+TooMuchLoot would have applied. In stock, Minecraft fills the bonus chest from the table before the
+rewrite, and the category has TooMuchLoot's table from server start. The bonus chest and the category
+have the same tables with the fix and in stock. After boot, `/loot` and other readers of the category
+get the pack's table.
 
 The restore uses the *original* `ChestGenHooks` object, not `copyLootTable`'s deep copy. An `OVERRIDE`
 group `putAll`s a fresh object and leaves the previous one untouched, so restoring it is byte-identical

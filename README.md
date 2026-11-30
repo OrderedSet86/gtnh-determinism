@@ -1,7 +1,7 @@
 # gtnh-determinism
 
-Speedrun mod for GT: New Horizons 2.8.4 and 2.9.0. Makes worldgen fully deterministic based on
-seed.
+Speedrun mod for GT: New Horizons 2.8.4, 2.9.0 and 2.9.2. Makes worldgen deterministic based on seed, except for
+the blocks under [Known remaining nondeterminism](#known-remaining-nondeterminism).
 
 Discord: https://discord.gg/PbMWTcnZgC
 
@@ -21,11 +21,14 @@ GTNH instance.**
 | 2.8.4 | `rwg` | Rows vs spiral, radius 8, 4 seeds: 1, 2, 72 and 0 differing blocks. Launch pair: 1 |
 | 2.9.0 | `RWG2_CONTINENTS` (the 2.9.0 default) | Rows vs spiral, radius 8, 4 seeds: 0, 388, 0 and 18 (stock on the first seed: 158,785). Launch pair: 0 |
 | 2.9.0 | `rwg` | Rows vs spiral, radius 8, 4 seeds: 133, 0, 839 and 172. Launch pair: 23 |
+| 2.9.2 | `RWG2_CONTINENTS` (the 2.9.2 default) | Rows vs spiral, radius 16 around chunk (0, 0), 5 seeds: 290,509, 598,751, 319,521, 156,713 and 83,848 (2.9.0: 290,083, 590,760, 319,410, 166,052 and 110,750). Launch pair: 0 |
+| 2.9.2 | `rwg` | Launch pair: 7 |
 
-Dungeon rooms and chest contents were identical in every pair. The remaining blocks are whole trees,
-Et Futurum deepslate ore host stone and deepslate↔gravel at the bottom of the world.
+Dungeon rooms and chest contents were identical in every pair. The kinds of the remaining blocks are under
+[Known remaining nondeterminism](#known-remaining-nondeterminism).
 
-Evidence: [results/2026-10-31-rwg2-continents](results/2026-10-31-rwg2-continents/README.md).
+Evidence: [results/2026-10-31-rwg2-continents](results/2026-10-31-rwg2-continents/README.md),
+[results/2026-11-30-gtnh-2.9.2](results/2026-11-30-gtnh-2.9.2/README.md).
 
 Older packs, 2.9.0 betas and RCs are not supported. On GT 5.09.52.31 to 5.09.54.01 (2.9.0-beta-1) the jar
 logs a warning and leaves ore veins unfixed.
@@ -41,7 +44,7 @@ the same seed. Realistic-World-Gen-2 (RWG2) adds `RWG2` and
 |---|---|---|
 | Forge/FML | Village building handlers iterate in per-launch HashMap order | Village layouts (smeltery/blacksmith presence) identical per seed |
 | Forge/FML (chest loot) | Loot tables are rewritten when the first world starts, so only the first world per client session rolled pristine loot. The reset also left roll counts mutated (`villageBlacksmith` drew 4-11 from a 3-9 table) | Tables fully reset (items, min, max) before every world start |
-| Forge/FML (spawn-preload split) | A cold boot fills spawn-region chests before TooMuchLoot rewrites the tables, so the 25×25-chunk preload used a different table from the rest of the world (10 categories differed) | TooMuchLoot applied before the first chunk exists, so the whole world uses one table, in singleplayer and on a dedicated server. Changes spawn loot (see [Balance changes](#balance-changes)) and moves blocks near spawn |
+| Forge/FML (spawn-preload split) | A cold boot fills spawn-region chests before TooMuchLoot rewrites the tables, so the 25×25-chunk preload used a different table from the rest of the world (10 categories differed) | TooMuchLoot applied before the first chunk exists, so the whole world uses one table, in singleplayer and on a dedicated server. Spawn loot differs from stock (see [Balance changes](#balance-changes)), and blocks near spawn move. The `serverAboutToStart` handler of TooMuchLoot 4.3.1 (2.9.2) loads the tables before the world loads, and `EarlyLootTables` leaves the tables to TooMuchLoot |
 | Minecraft (structure chests) | Village, mineshaft, stronghold, pyramid, vanilla-dungeon and Witchery chests drew items from the chunk's shared populate `Random`, so contents depended on whatever consumed draws earlier in that chunk | Contents derived from the structure piece and the chest's position in it. Stock draws are still made, so **zero blocks move**; pool, weights and roll range unchanged |
 | Witchery | Clock-seeded `world.rand`; structure *type* picked by shuffling a shared list in place per chunk; wicker-man spawner rolled off `world.rand` | Covens, wicker men, shacks, goblin huts — position, type, and spawner seed-stable |
 | Witchery (village walls) | Walls were built by a hidden tile entity 40+ ticks after generation, probing whatever terrain existed at that moment — shape depended on route and timing, and idle worlds could skip walls entirely | Walls build during generation from virgin-terrain heights, sliced per chunk: shape, gates, and guard posts seed-stable |
@@ -75,6 +78,9 @@ What a player can get compared with stock:
   pre-emptively, because it is likely to be fixed upstream later. Spawn chests now use the TooMuchLoot
   tables like the rest of the world, so HungerOverhaul's 1-32 marshmallow stacks are now 1-2. The bonus
   chest is not changed.
+
+  On 2.9.2, the `serverAboutToStart` handler of TooMuchLoot 4.3.1 loads the tables before the spawn region and the
+  bonus chest generate. The jar doesn't change which table a 2.9.2 chest rolls.
 - **Barrows:** about 0.5 → 1.4 per seed (+209%, p=0.0002, 24 seeds at radius 30).
 - **GT stone blobs (2.9.0):** about 5% fewer black granite, red granite, marble and basalt blocks (-5.2%, 95%
   interval -8.6% to -1.4%, 12 seeds at radius 16). A blob is cancelled whole when the centre column of any chunk

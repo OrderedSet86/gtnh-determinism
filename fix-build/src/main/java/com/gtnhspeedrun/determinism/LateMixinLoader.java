@@ -21,6 +21,8 @@ public class LateMixinLoader implements ILateMixinLoader {
 
     private static final String GT_STONE = "gregtech.common.WorldgenStone";
     private static final String GT_WORLDGENERATOR = "gregtech.common.GTWorldgenerator";
+    private static final String RWG_BIG_TREE = "rwg.deco.trees.DecoBigTree";
+    private static final String RWG2_BIG_TREE = "rwg2.deco.trees.DecoBigTree";
     private static final String STONE_EXECUTE_DESCRIPTOR = "(Lnet/minecraft/world/World;Ljava/util/Random;"
         + "Ljava/lang/String;IILnet/minecraft/world/chunk/IChunkProvider;Lnet/minecraft/world/chunk/IChunkProvider;)Z";
 
@@ -126,7 +128,7 @@ public class LateMixinLoader implements ILateMixinLoader {
             mixins.add("worldgen.RwgDungeonAttemptMixin");
             mixins.add("worldgen.RwgPopulateReseedMixin");
             mixins.add("worldgen.RwgWorldSavedDataMixin");
-            mixins.add("worldgen.DecoBigTreeCtorMixin");
+            if (isSizedByMathRandom(RWG_BIG_TREE)) mixins.add("worldgen.DecoBigTreeCtorMixin");
         }
         if (loadedMods.contains("rwg2")) {
             mixins.add("worldgen.Rwg2DecoForkMixin");
@@ -134,7 +136,7 @@ public class LateMixinLoader implements ILateMixinLoader {
             mixins.add("worldgen.Rwg2PopulateReseedMixin");
             mixins.add("worldgen.Rwg2WorldSavedDataMixin");
             if (loadedMods.contains("witchery")) mixins.add("worldgen.Rwg2WitcheryFoundationMixin");
-            mixins.add("worldgen.Rwg2DecoBigTreeCtorMixin");
+            if (isSizedByMathRandom(RWG2_BIG_TREE)) mixins.add("worldgen.Rwg2DecoBigTreeCtorMixin");
         }
         if (loadedMods.contains("appliedenergistics2")) {
             // Not flag-gated: this is a fix, not a diagnostic. Meteorite existence is otherwise
@@ -243,5 +245,18 @@ public class LateMixinLoader implements ILateMixinLoader {
             && ClassShape.hasMember(GT_STONE, STONE_EXECUTE_DESCRIPTOR);
         if (!supported) LOG.warn("gtStoneShape.unsupported stonepin=off gregtech={}", GtOreShape.installedGregTech());
         return supported;
+    }
+
+    /**
+     * True when the constant pool of {@code bigTreeClass} names {@code random}, the method of {@code Math.random()}.
+     * RWG alpha-1.5.0, alpha-1.5.3 and RWG2 2.0.6 size a {@code DecoBigTree} made by the no-argument constructor from
+     * {@code Math.random()}. RWG2 2.0.9 rolls that size from the seeded {@code rand} of the tree, so the constructor
+     * redirect of the size mixin is without a target there. Mixin stops the game at init when the target of a redirect
+     * with {@code require = 1} is missing.
+     */
+    private static boolean isSizedByMathRandom(String bigTreeClass) {
+        final boolean sized = ClassShape.hasMember(bigTreeClass, "random");
+        if (!sized) LOG.info("bigTreeSize.seededUpstream class={} sizemixin=off", bigTreeClass);
+        return sized;
     }
 }

@@ -48,13 +48,22 @@ import cpw.mods.fml.common.registry.VillagerRegistry.IVillageCreationHandler;
  * F7 and F9 compose: F7 restores the load-complete tables before each server start, F9 then re-applies
  * TooMuchLoot at loadAllWorlds, so every world in a session — first or fiftieth — generates against the same
  * post-rewrite table.
+ *
+ * <p>
+ * From version 4.3.1, the FMLServerAboutToStartEvent handler of TooMuchLoot loads the XML. FML fires that event before
+ * loadAllWorlds, so F9 doesn't change a table on those versions. In that event, {@link #serverAboutToStart} runs before
+ * the handler of TooMuchLoot.
  */
 @Mod(
     modid = GtnhDeterminism.MODID,
     version = Tags.VERSION,
     name = "GTNH Worldgen Determinism",
     acceptedMinecraftVersions = "[1.7.10]",
-    acceptableRemoteVersions = "*")
+    acceptableRemoteVersions = "*",
+    // TooMuchLoot 4.3.1 replaces loot categories in its FMLServerAboutToStartEvent handler, and serverAboutToStart()
+    // refills the categories from the load-complete snapshot in the same event. Load before TooMuchLoot so that the
+    // refill runs first.
+    dependencies = "before:TML")
 public class GtnhDeterminism {
 
     public static final String MODID = "gtnhdeterminism";

@@ -22,10 +22,12 @@ import cpw.mods.fml.common.event.FMLServerStartingEvent;
  * a pack or user XML using {@code ADD} would be corrupted by a double application.
  *
  * <p>
- * The {@code /chestloot} command is still registered here, because it needs the event object and is the only part
- * of {@code serverStarting} that {@link EarlyLootTables} cannot do. If the early application did not happen — no
- * TooMuchLoot, a first-run empty loot folder, or any reflective failure — {@code consumeApplied()} is false and
- * the stock handler runs untouched.
+ * {@code gtnhdet$skipDuplicateApply} registers the {@code /loot} command through
+ * {@code FMLServerStartingEvent.registerServerCommand}. {@link EarlyLootTables#consumeApplied()} returns false when
+ * {@link EarlyLootTables#apply()} didn't load the XML, and then the stock handler runs.
+ *
+ * <p>
+ * On TooMuchLoot 4.3.1 and later, {@link EarlyLootTables} doesn't apply the XML, and the stock handler runs.
  *
  * <p>
  * This is also where the deferred {@code bonusChest} changes over. {@link EarlyLootTables} holds TooMuchLoot's
@@ -46,7 +48,7 @@ public class TooMuchLootServerStartingMixin {
                     .getConstructor()
                     .newInstance());
         } catch (Throwable t) {
-            GtnhDeterminism.LOG.warn("Could not register TooMuchLoot's /chestloot command: {}", t.toString());
+            GtnhDeterminism.LOG.warn("Could not register TooMuchLoot's /loot command: {}", t.toString());
         }
         GtnhDeterminism.LOG.info("TooMuchLoot already applied before world load — skipping its duplicate run");
         ci.cancel();
