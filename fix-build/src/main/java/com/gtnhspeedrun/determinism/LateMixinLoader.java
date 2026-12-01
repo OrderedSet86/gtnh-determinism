@@ -123,6 +123,9 @@ public class LateMixinLoader implements ILateMixinLoader {
             mixins.add("worldgen.WitcheryWorldGeneratorMixin");
             mixins.add("worldgen.ComponentWickerManMixin");
         }
+        if (loadedMods.contains("VillageNames")) {
+            mixins.add("worldgen.VillageNamesSignMixin");
+        }
         if (loadedMods.contains("RWG")) {
             mixins.add("worldgen.RwgDecoForkMixin");
             mixins.add("worldgen.RwgDungeonAttemptMixin");

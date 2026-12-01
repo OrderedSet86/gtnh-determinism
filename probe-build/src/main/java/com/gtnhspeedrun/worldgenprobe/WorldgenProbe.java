@@ -1180,7 +1180,7 @@ public class WorldgenProbe {
         final Object tcGen = findRegisteredGenerator("ThaumcraftWorldGenerator");
         if (tcGen == null) throw new IllegalStateException("ThaumcraftWorldGenerator not registered");
         clearMapField(tcGen, "structureNode");
-        // Witchery placed-structure chunk list (read back by the probe's witchery dump, too).
+        // `dumpWitcheryStructures()` reads this list
         final Object wGen = findRegisteredGenerator("WitcheryWorldGenerator");
         if (wGen == null) throw new IllegalStateException("WitcheryWorldGenerator not registered");
         clearCollectionField(wGen, "structuresList");
@@ -3639,7 +3639,14 @@ public class WorldgenProbe {
         }
     }
 
-    /** Reflectively reads Witchery's structuresList (chunk coords of placed surface structures) if present. */
+    /**
+     * Return Witchery's {@code structuresList} as a JSON array. Each entry is the block x and z of a cell where a
+     * handler's {@code generate} returned true.
+     *
+     * <p>
+     * Witchery's {@code FMLServerStartingEvent} handler clears the list. During server start, the server generates the
+     * spawn area before that event, so the list doesn't have the cells of the spawn area.
+     */
     private static String dumpWitcheryStructures() {
         try {
             final Object g = findRegisteredGenerator("WitcheryWorldGenerator");

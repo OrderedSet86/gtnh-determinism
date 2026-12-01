@@ -19,7 +19,8 @@
     "worldgen.EntityHorseMixin",
     "worldgen.WorldGenDungeonsScanMixin",
     "worldgen.MineshaftCorridorChestMixin",
-    "worldgen.MineshaftLiquidTraceMixin"
+    "worldgen.MineshaftLiquidTraceMixin",
+    "worldgen.Rwg2VillageWaterMixin"
   ],
   "client": [
     "worldgen.IntegratedServerLootMixin"

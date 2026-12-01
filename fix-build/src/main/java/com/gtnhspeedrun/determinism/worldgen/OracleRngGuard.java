@@ -8,6 +8,8 @@ import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 
+import net.minecraft.world.World;
+import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.IChunkProvider;
 
 import org.apache.logging.log4j.LogManager;
@@ -119,11 +121,24 @@ public final class OracleRngGuard {
     }
 
     /**
-     * Call {@code generator.provideChunk(cx, cz)} with the generator's {@code Random} fields temporarily
-     * replaced, so the live decoration stream is untouched.
+     * Call {@code generator.provideChunk(cx, cz)} with the generator's {@code Random} fields and {@code world.rand}
+     * temporarily replaced, so the live decoration stream and the shared {@code world.rand} are untouched.
      */
-    public static net.minecraft.world.chunk.Chunk provideChunkIsolated(IChunkProvider generator, int cx, int cz) {
+    public static Chunk provideChunkIsolated(World world, IChunkProvider generator, int cx, int cz) {
         if (!ON) return generator.provideChunk(cx, cz);
+        // structure siting inside provideChunk calls World.setRandomSeed. World.setRandomSeed reseeds the shared
+        // world.rand. Give the siting a scratch Random, so later consumers of world.rand read the same stream as
+        // without the oracle
+        final Random liveWorldRand = world.rand;
+        world.rand = new Random();
+        try {
+            return provideChunkWithScratchFields(generator, cx, cz);
+        } finally {
+            world.rand = liveWorldRand;
+        }
+    }
+
+    private static Chunk provideChunkWithScratchFields(IChunkProvider generator, int cx, int cz) {
 
         final Field[] fields = rngFields(generator.getClass());
         if (fields.length == 0) {

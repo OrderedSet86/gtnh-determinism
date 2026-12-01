@@ -36,13 +36,11 @@ import net.minecraft.world.World;
  * {@code structuresList} plays no part: it is written and cleared, never read for gating. That is why the placement
  * trace found Witchery perfectly route-stable, and it means these predictions carry no order dependence.
  *
- * <h2>What this deliberately does not predict</h2>
+ * <h2>Winner</h2>
  *
- * The <b>winner</b>. Choosing it means calling {@code IWorldGenHandler.generate}, which reads terrain <em>and
- * writes blocks</em> — and writes would trip {@code SeedProbeWorld}'s guards or corrupt the virgin-terrain oracle
- * they protect. So this emits the cell, the gate verdict and the try-order, and stops. Everything here is
- * checkable against {@code -Dgtnhdet.witchtrace=true} output, which is the point: each field it emits is one the
- * trace also records.
+ * {@link #replay} runs the handlers to get the winner and the chests when
+ * {@code -Dprobe.prefilter.witchery.replay=true} is set. When {@code -Dgtnhdet.witchtrace=true} is set, the fix jar
+ * logs the cell, the biome, the try order, and the winner too, so the two outputs can be compared.
  *
  * <p>
  * Reflection by PLAIN names throughout — Witchery is a mod and is not SRG-renamed.
@@ -229,11 +227,6 @@ final class WitcheryPrefilter {
      * discardable map that reads fall through, leaving the virgin-terrain oracle untouched. The real
      * {@code generate} then runs against a coherent world and its containers are read straight out of the
      * overlay — no reimplementation of the placement rules, the terrain gate or the loot.
-     *
-     * <p>
-     * Known fidelity gap, inherited from the mixin's own recorded residual: {@code nonInRange} consults
-     * {@code structuresList}, which accumulates as a real run places structures and is empty here. On a seed dense
-     * enough for two placements to fall within each other's range, this cell's verdict can differ.
      */
     private static void replay(Prefilter.SeedProbeWorld world, Cell cell, int cx, int cz) throws Exception {
         final List<?> handlers = (List<?>) fGenerators.get(generator);

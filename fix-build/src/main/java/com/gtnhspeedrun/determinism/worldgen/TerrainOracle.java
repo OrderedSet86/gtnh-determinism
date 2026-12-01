@@ -48,7 +48,7 @@ public final class TerrainOracle {
             // its provideChunk re-seeds and then consumes the generator's own Random. Where populate does not
             // re-seed that field - ChunkProviderHell does not - a call here permanently reroutes the
             // dimension's decoration stream, and the number of calls depends on this cache, i.e. on the route.
-            c = OracleRngGuard.provideChunkIsolated(generator, cx, cz);
+            c = OracleRngGuard.provideChunkIsolated(world, generator, cx, cz);
             CACHE.put(key, c);
         }
         return c;
@@ -71,6 +71,17 @@ public final class TerrainOracle {
         if (y < 0 || y > 255) return 0;
         if (!(world instanceof WorldServer)) return world.getBlockMetadata(x, y, z);
         return virginChunk(world, x >> 4, z >> 4).getBlockMetadata(x & 15, y, z & 15);
+    }
+
+    /**
+     * Return the virgin block under {@code World.getPrecipitationHeight}, the top block that blocks movement or is
+     * liquid.
+     */
+    public static Block precipitationSurfaceBlock(World world, int x, int z) {
+        final int height = world instanceof WorldServer
+            ? virginChunk(world, x >> 4, z >> 4).getPrecipitationHeight(x & 15, z & 15)
+            : world.getPrecipitationHeight(x, z);
+        return block(world, x, height - 1, z);
     }
 
     /**

@@ -6,10 +6,14 @@ import java.io.FileReader;
 import java.io.FileWriter;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import net.minecraft.entity.Entity;
 import net.minecraft.profiler.Profiler;
@@ -20,6 +24,7 @@ import net.minecraft.world.WorldType;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.IChunkProvider;
 import net.minecraft.world.gen.structure.MapGenVillage;
+import net.minecraft.world.gen.structure.StructureBoundingBox;
 import net.minecraft.world.storage.ISaveHandler;
 
 /**
@@ -115,6 +120,10 @@ import net.minecraft.world.storage.ISaveHandler;
  * snowforest,coldplains,coldforest,temperateforest for RWG's clamp-150/155 wall terrain; empty = off)]
  * [-Dprobe.prefilter.gate.meteorvol=V (kill seeds whose best carved volume is below V; kill rows carry the
  * candidates so bars tune without re-sweeping)]
+ *
+ * [-Dprobe.prefilter.villagewater=Class1,Class2 (simple names of the village piece classes to check with
+ * {@link VillageWaterVeto}. Each village start then has "water_veto", the pieces of those classes that the fix jar
+ * doesn't build)]
  *
  * Block reads (2026-08-29): {@link VirginChunkProvider} backs the world, so {@code world.getBlock} and
  * {@code getBlockMetadata} answer virgin terrain. That is what {@code TerrainOracle} falls through to for a
@@ -1158,6 +1167,14 @@ public final class Prefilter {
     private static final boolean CHESTS_ENABLED = Boolean.getBoolean("probe.prefilter.chests")
         || Boolean.getBoolean("probe.prefilter.villagechests");
 
+    private static final Set<String> WATER_CHECKED_PIECES = Arrays
+        .stream(
+            System.getProperty("probe.prefilter.villagewater", "")
+                .split(","))
+        .map(String::trim)
+        .filter(name -> !name.isEmpty())
+        .collect(Collectors.toUnmodifiableSet());
+
     /**
      * One chest as JSON. A refused chest carries {@code "reason"} and no {@code "chest"} payload, so a consumer
      * that only reads {@code "chest"} cannot mistake a known position for known contents.
@@ -1363,6 +1380,16 @@ public final class Prefilter {
                             + WorldgenProbe.bboxOf(comp));
                 }
                 java.util.Collections.sort(parts); // same canonical order as the full-gen villages dump
+                final List<String> waterVetoed = new ArrayList<>();
+                for (final Object comp : comps) {
+                    final String name = comp.getClass()
+                        .getSimpleName();
+                    final StructureBoundingBox box = bboxField(comp);
+                    if (!(WATER_CHECKED_PIECES.contains(name) && box != null)) continue;
+                    if (!VillageWaterVeto.isVetoed(world, comp, box)) continue;
+                    waterVetoed.add("\"" + name + "@" + WorldgenProbe.bboxOf(comp) + "\"");
+                }
+                Collections.sort(waterVetoed);
                 final List<String> villagers = new ArrayList<>();
                 for (final Object comp : comps) villagers.addAll(predictVillagers(comp));
                 java.util.Collections.sort(villagers);
@@ -1405,6 +1432,11 @@ public final class Prefilter {
                     .append("\", \"villagers\": \"")
                     .append(String.join("; ", villagers))
                     .append("\"");
+                if (!WATER_CHECKED_PIECES.isEmpty()) {
+                    sb.append(", \"water_veto\": [")
+                        .append(String.join(", ", waterVetoed))
+                        .append("]");
+                }
                 if (CHESTS_ENABLED) {
                     sb.append(", \"chests\": [")
                         .append(String.join(", ", chests))

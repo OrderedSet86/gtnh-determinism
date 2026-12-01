@@ -58,6 +58,9 @@ dependencies {
     // Mixin's annotation processor resolves it at compile time. EarlyLootTables itself uses only reflection, so the
     // jar still runs on a pack without TooMuchLoot.
     compileOnly('com.github.GTNewHorizons:TooMuchLoot:4.3.0-GTNH:dev') { transitive = false }
+    // VillageNamesSignMixin names its target as a string. Mixin's annotation processor still needs the class on the
+    // classpath
+    compileOnly('com.github.GTNewHorizons:VillageNames:4.5.22-GTNH:dev') { transitive = false }
     // Diagnostic only (Ae2MeteoritePlacerTraceMixin): AE2 meteorites never generate in a probed world
     // while a real client on the same seed and jar does produce them. Same reason as Et Futurum and
     // TooMuchLoot above -- the mixin names its target as a string, but Mixin's AP resolves it at
