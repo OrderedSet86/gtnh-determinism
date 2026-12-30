@@ -384,14 +384,13 @@ public final class ChestFillContext {
     }
 
     /**
-     * Fills reached with no site on the stack — outside chunk population and outside any structure piece.
+     * Fills reached while the site stack is empty: outside chunk population and outside any structure piece, such as a
+     * Witchery structure generated directly.
      *
      * <p>
-     * No generator is known to reach this: every measured fill sits under either a component or the population
-     * barrier. It exists so that if one ever does, its repeats still accumulate instead of silently collapsing to
-     * one batch. Unlike a {@link Site}'s map there is no frame to free it, so it is capped rather than allowed to
-     * pin tile entities for the life of the thread, and its first use is logged — a fallback nobody can see is
-     * indistinguishable from one that never fires.
+     * Repeats here still accumulate instead of collapsing to one batch. A {@link Site}'s map is freed with the frame of
+     * the site. This map is capped, {@link #resetRootFills} empties this map, and the first use of this map is logged.
+     * The key of an entry is a tile entity, and the {@code worldObj} of that tile entity is a whole world.
      */
     private static final ThreadLocal<java.util.IdentityHashMap<IInventory, Integer>> ROOT_FILLS = ThreadLocal
         .withInitial(java.util.IdentityHashMap::new);
@@ -406,10 +405,17 @@ public final class ChestFillContext {
                 "Chest fill outside any site scope; repeat fills there are counted at thread root ({})",
                 caller());
         }
-        // Bounded: a chest filled with no enclosing scope has no frame to free its entry. 1024 is far above any
-        // plausible run of repeats and far below anything that matters for heap.
+        // 1024 is far above any plausible run of repeats
         if (m.size() > 1024) m.clear();
         return m;
+    }
+
+    /**
+     * Empty the map of this thread's fills outside any site, so the tile entities and worlds in the map can be freed.
+     */
+    public static void resetRootFills() {
+        ROOT_FILLS.get()
+            .clear();
     }
 
     /** Batch i>0's seed. Batch 0 deliberately uses fork(inv) untouched. */

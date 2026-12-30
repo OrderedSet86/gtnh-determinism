@@ -126,10 +126,16 @@ GATES=""
 #   PREFILTER_GATE_WITCHCIRCLE   DIST: kill unless a coven circle lands within DIST blocks of spawn.
 #                                Needs -Dprobe.prefilter.witchery.replay=true or the gate skips itself.
 #   PREFILTER_GATE_ENCHANT       DIST: kill unless a Roguelike enchant table generates within DIST
-#                                blocks of spawn. Near dungeons generate first so the kill is cheap.
+#                                blocks of spawn. The nearest dungeons generate first, so a passing seed
+#                                stops at its first table.
+#   PREFILTER_GATE_TOWER         TOWER,DIST: kill unless a Roguelike TOWER (e.g. ENIKO) has its entrance within
+#                                DIST blocks of spawn. Place-only runs find the tower without building rooms.
+#   PREFILTER_DUNGEON_FILL       false: write only the dungeons that a gate built
 [ -n "${PREFILTER_GATE_VILLAGEPIECE:-}" ] && GATES="$GATES -Dprobe.prefilter.gate.villagepiece=$PREFILTER_GATE_VILLAGEPIECE"
 [ -n "${PREFILTER_GATE_WITCHCIRCLE:-}" ] && GATES="$GATES -Dprobe.prefilter.gate.witcherycircle=$PREFILTER_GATE_WITCHCIRCLE"
 [ -n "${PREFILTER_GATE_ENCHANT:-}" ] && GATES="$GATES -Dprobe.prefilter.gate.enchant=$PREFILTER_GATE_ENCHANT"
+[ -n "${PREFILTER_GATE_TOWER:-}" ] && GATES="$GATES -Dprobe.prefilter.gate.tower=$PREFILTER_GATE_TOWER"
+[ -n "${PREFILTER_DUNGEON_FILL:-}" ] && GATES="$GATES -Dprobe.prefilter.dungeon.fill=$PREFILTER_DUNGEON_FILL"
 #   Hammer%-hunt knobs (2026-09-13):
 #   PREFILTER_MINESHAFT          N: mineshaft trigger/start scan radius in chunks around origin (-1 off)
 #   PREFILTER_MINESHAFTLOOT      true: replay corridor minecart-chest loot (needs PREFILTER_MINESHAFT)

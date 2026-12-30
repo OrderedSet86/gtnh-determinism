@@ -35,12 +35,19 @@ import math
 import pathlib
 import sys
 from collections import Counter
+from collections.abc import Mapping
+from typing import Any
+
+from prefilter_sites import findNearestBuiltPiece, listBuiltCovenCells
+
 
 HERE = pathlib.Path(__file__).resolve().parent
 
 # Above any terrain in the pack, below the build limit. Printed wherever stage 0 has no real height, so
 # the coordinate reads as "teleport here and descend" instead of as a predicted Y. Matches verify-sheet.py.
 SKY_Y = 200
+# distance, x, z, container count, container y. The summary JSON stores the tuple as a list
+CircleSite = tuple[float, int, int, int, int]
 
 
 def load(name, filename):
@@ -55,19 +62,12 @@ def dist(ax, az, bx, bz):
     return math.hypot(ax - bx, az - bz)
 
 
-def nearest_village(row, piece=None):
-    """Closest village start, optionally restricted to villages whose layout contains `piece`.
-
-    The piece filter reads the layout string the prefilter already emits, so "a village with a TC
-    smeltery" costs nothing extra at sweep time — but it can only be computed from RAW rows, which is
-    why extract() precomputes the smeltery variant into the summary.
-    """
+def nearest_village(row: Mapping[str, Any]) -> tuple[float, int, int] | None:
+    """Closest village start."""
     sx, _, sz = row["spawn"]
     best = None
     for v in row.get("village_starts") or []:
-        if piece and piece not in (v.get("pieces") or ""):
-            continue
-        cx, cz = v["c"]
+        cx, cz = v['c']
         bx, bz = cx * 16 + 8, cz * 16 + 8
         d = dist(sx, sz, bx, bz)
         if best is None or d < best[0]:
@@ -75,24 +75,13 @@ def nearest_village(row, piece=None):
     return best
 
 
-def nearest_circle(row):
+def nearest_circle(row: Mapping[str, Any]) -> CircleSite | None:
     """Closest Witchery coven — the circle — and how many containers it holds."""
     sx, _, sz = row["spawn"]
     best = None
-    for c in row.get("witchery_cells") or []:
-        if c.get("winner") != "WorldHandlerCoven":
-            continue
-        chests = c.get("chests") or []
-        # The container's own position beats the cell origin: cells are 16-block aligned and the
-        # structure lands somewhere inside, so the origin can be tens of blocks out.
-        # Carry the container's Y too. It is a real predicted height (the replay produced the structure),
-        # and dropping it forced the report to invent one — it printed a hardcoded 64, which is
-        # underground at most of these coordinates and reads as a prediction rather than a placeholder.
-        if chests and chests[0].get("pos"):
-            bx, by, bz = chests[0]["pos"]
-        else:
-            bx, bz = c["cell"]
-            by = None
+    for c in listBuiltCovenCells(row):
+        chests = c['chests']
+        bx, by, bz = chests[0]['pos']
         d = dist(sx, sz, bx, bz)
         if best is None or d < best[0]:
             best = (d, bx, bz, len(chests), by)
@@ -217,7 +206,13 @@ def shard_reach(tf, seed, spawn, window):
     return (worst, int(sum(p[0] for p in picks) / 3), int(sum(p[1] for p in picks) / 3))
 
 
-def extract(value_table, jsonl, radius, tf_window, want_tf):
+def extract(
+    value_table: str,
+    jsonl: str,
+    radius: int,
+    tf_window: int,
+    want_tf: bool,
+) -> dict[str, Any]:
     """One pass over the sweep. Everything computed here is threshold-independent."""
     ls = load("loot_score", "loot-score.py")
     tf = load("tf_shard_veins", "tf-shard-veins.py") if want_tf else None
@@ -242,7 +237,8 @@ def extract(value_table, jsonl, radius, tf_window, want_tf):
             continue
         score, _unc, _marg, qty = ls.score_seed(s.in_scope(radius), values, limits)
         v, c = nearest_village(row), nearest_circle(row)
-        vs = nearest_village(row, piece="ComponentSmeltery")
+        smeltery = findNearestBuiltPiece(row, 'ComponentSmeltery')
+        vs = (smeltery.distance, smeltery.x, smeltery.z) if smeltery else None
         dry, hum = biome_squares(row)
         t = shard_reach(tf, s.seed, s.spawn, tf_window) if want_tf else None
         # Best touching PAIR, when the sweep is new enough to emit it (pd/ph/pg/ps). Stored as the two
@@ -265,7 +261,7 @@ def fmt(d, within):
     return f"{'OK' if d <= within else '  '} {d:6.0f} blocks"
 
 
-def main():
+def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("value_table")
     ap.add_argument("input", help="sweep .jsonl, or a summary .json built earlier")
@@ -273,9 +269,12 @@ def main():
     ap.add_argument("--radius", type=int, default=60, help="chest scope, chunks around spawn")
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--village-within", type=float, default=200.0)
-    ap.add_argument("--village-needs-smeltery", action="store_true",
-                    help="the village criterion counts only villages whose layout contains a "
-                         "TinkerConstruct ComponentSmeltery")
+    ap.add_argument(
+        '--village-needs-smeltery',
+        action='store_true',
+        help="measure the village criterion to the nearest Tinkers' Construct ComponentSmeltery piece "
+        "that the row's water_veto doesn't list",
+    )
     ap.add_argument("--circle-within", type=float, default=500.0)
     ap.add_argument("--biome-within", type=float, default=200.0)
     ap.add_argument("--biome-side", type=int, default=5)

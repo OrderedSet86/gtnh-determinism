@@ -22,7 +22,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -30,9 +29,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from prefilter_sites import Site, findNearestBuiltPiece, listBuiltCovenCells
+
 
 SMELTERY_PIECE = 'ComponentSmeltery'
-COVEN_HANDLER = 'WorldHandlerCoven'
 # above any terrain in the pack. The prefilter doesn't compute the height of spawn or of a village
 SKY_Y = 200
 
@@ -90,29 +90,6 @@ def parseCandidate(row: Mapping[str, Any], dry_biomes: Mapping[int, str]) -> Can
     )
 
 
-def findNearestBuiltPiece(row: Mapping[str, Any], piece: str) -> Site | None:
-    """Return the centre of the nearest village piece of class `piece` that the water rule lets build.
-
-    A row from a run without `-Dprobe.prefilter.villagewater` doesn't have `water_veto`. The pieces of that row count,
-    and the site is labelled as unchecked.
-    """
-    # matches:
-    # `ComponentSmeltery@105,64,-29..111,66,-21`
-    piece_box = re.compile(rf'{piece}@(-?\d+),-?\d+,(-?\d+)\.\.(-?\d+),-?\d+,(-?\d+)')
-    spawn_x, _, spawn_z = row['spawn']
-    sites = []
-    for start in row.get('village_starts') or []:
-        vetoed = set(start.get('water_veto') or [])
-        label = None if 'water_veto' in start else 'water rule not checked'
-        for match in piece_box.finditer(start.get('pieces') or ''):
-            if match.group(0) in vetoed:
-                continue
-            min_x, min_z, max_x, max_z = map(int, match.groups())
-            x, z = (min_x + max_x) // 2, (min_z + max_z) // 2
-            sites.append(Site(math.hypot(x - spawn_x, z - spawn_z), x, None, z, y_note=None, label=label))
-    return min(sites, default=None, key=lambda site: site.distance)
-
-
 def findNearestEnchantTable(row: Mapping[str, Any]) -> Site | None:
     """Return the nearest enchanting table of a Roguelike dungeon. The label is the type of the dungeon's tower."""
     spawn_x, _, spawn_z = row['spawn']
@@ -126,25 +103,18 @@ def findNearestEnchantTable(row: Mapping[str, Any]) -> Site | None:
 
 
 def findNearestDryCircle(row: Mapping[str, Any], dry_biomes: Mapping[int, str]) -> Site | None:
-    """Return the nearest coven circle in a biome with rain off.
-
-    The position is the first container of the circle, and the cell origin when the Witchery replay didn't produce a
-    container.
-    """
+    """Return the first container of the nearest coven circle in a biome with rain off."""
     spawn_x, _, spawn_z = row['spawn']
     sites = []
-    for cell in row.get('witchery_cells') or []:
-        if not (cell.get('winner') == COVEN_HANDLER and cell['biome'] in dry_biomes):
+    for cell in listBuiltCovenCells(row):
+        if cell['biome'] not in dry_biomes:
             continue
-        chests = cell.get('chests') or []
-        if chests and chests[0].get('pos'):
-            x, y, z = chests[0]['pos']
-            # the replay reads the ground before decoration, so the container can be one block low
-            y_note = 'Y predicted, may be 1 low'
-        else:
-            (x, z), y, y_note = cell['cell'], None, None
+        x, y, z = cell['chests'][0]['pos']
         label = dry_biomes[cell['biome']]
-        sites.append(Site(math.hypot(x - spawn_x, z - spawn_z), x, y, z, y_note=y_note, label=label))
+        # the replay reads the ground before decoration, so the container can be one block low
+        sites.append(
+            Site(math.hypot(x - spawn_x, z - spawn_z), x, y, z, y_note='Y predicted, may be 1 low', label=label),
+        )
     return min(sites, default=None, key=lambda site: site.distance)
 
 
@@ -185,16 +155,6 @@ def printSite(name: str, site: Site | None, bar: float) -> None:
 
 
 ### vocabulary #########################################################################################################
-
-
-@dataclass(frozen=True)
-class Site:
-    distance: float
-    x: int
-    y: int | None
-    z: int
-    y_note: str | None
-    label: str | None
 
 
 @dataclass(frozen=True)

@@ -8,6 +8,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -124,6 +125,13 @@ import net.minecraft.world.storage.ISaveHandler;
  * [-Dprobe.prefilter.villagewater=Class1,Class2 (simple names of the village piece classes to check with
  * {@link VillageWaterVeto}. Each village start then has "water_veto", the pieces of those classes that the fix jar
  * doesn't build)]
+ *
+ * [-Dprobe.prefilter.gate.tower=TOWER,DIST (kill seeds without a Roguelike TOWER, such as ENIKO, whose entrance is
+ * within DIST blocks of spawn. Place-only runs of {@code RoguelikePrefilter.generate} resolve the tower, and the first
+ * hit is built in full)]
+ *
+ * [-Dprobe.prefilter.dungeon.fill=false (write only the dungeons that a gate built, and don't build the other dungeons
+ * in the scan radius)]
  *
  * Block reads (2026-08-29): {@link VirginChunkProvider} backs the world, so {@code world.getBlock} and
  * {@code getBlockMetadata} answer virgin terrain. That is what {@code TerrainOracle} falls through to for a
@@ -1341,12 +1349,13 @@ public final class Prefilter {
         }
     }
 
-    private static RoguelikePrefilter.Result generateDungeonTimed(World world, long seed, int[] t) {
+    private static RoguelikePrefilter.Result generateDungeonTimed(World world, long seed, int[] t, boolean placeOnly) {
+        final String stage = placeOnly ? "dungeon.place" : "dungeon.generate";
         final long tGen = Timing.start();
         final long cg0 = Timing.nanos("chunkgen");
-        final RoguelikePrefilter.Result r = RoguelikePrefilter.generate(world, seed, t[0], t[1]);
-        Timing.add("dungeon.generate", tGen);
-        if (Timing.ON) Timing.addRaw("dungeon.chunkgen", Timing.nanos("chunkgen") - cg0);
+        final RoguelikePrefilter.Result r = RoguelikePrefilter.generate(world, seed, t[0], t[1], placeOnly);
+        Timing.add(stage, tGen);
+        if (Timing.ON) Timing.addRaw(stage + ".chunkgen", Timing.nanos("chunkgen") - cg0);
         return r;
     }
 
@@ -1550,6 +1559,7 @@ public final class Prefilter {
                     SURFACE_Y != null ? evaluateSurfaceY(world, seed)
                         : tier1 >= 0 ? evaluateTier1(world, seed, tier1) : evaluate(world, seed, radiusChunks));
                 Timing.add("seed.total", tSeed);
+                resetRootFills();
                 w.write("\n");
                 done++;
                 if (done % 500 == 0) {
@@ -1589,6 +1599,25 @@ public final class Prefilter {
             done,
             String.format("%.1f", secs),
             (int) (done / Math.max(secs, 1e-9)));
+    }
+
+    /**
+     * Empty the fix jar's map of chest fills outside any site. The Witchery replay fills coven dispensers there. The
+     * {@code worldObj} of a dispenser is the {@link SeedProbeWorld} of the seed. That world has the chunk cache of the
+     * seed.
+     */
+    private static void resetRootFills() {
+        try {
+            Class.forName("com.gtnhspeedrun.determinism.worldgen.ChestFillContext")
+                .getMethod("resetRootFills")
+                .invoke(null);
+        } catch (ClassNotFoundException absent) {
+            // determinism jar not installed
+        } catch (NoSuchMethodException older) {
+            warnOnce("the determinism jar has no ChestFillContext.resetRootFills, so the heap keeps each seed's world");
+        } catch (ReflectiveOperationException e) {
+            WorldgenProbe.LOG.warn("[prefilter] could not reset the root chest fills: {}", e.toString());
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -2729,19 +2758,22 @@ public final class Prefilter {
                 if (triggers.isEmpty() && Boolean.getBoolean("probe.prefilter.gate.dungeon")) {
                     return "{\"seed\": " + seed + ", \"kill\": \"dungeon\"}";
                 }
-                // Near-first: when the enchant gate is set, dungeons close to spawn generate FIRST and
-                // the seed dies before the far ones (and before every later stage) if none holds an
-                // enchantment table in range. The 160-block margin covers how far generateNear can move
-                // a dungeon from its trigger; gating on the trigger alone would silently miss a table
-                // that wandered outward.
+                // Both gates below take the triggers nearest to spawn first. The prefilter stops at the first hit of a
+                // passing seed, and kills a failing seed before each later stage. generateNear can move a dungeon up to
+                // 160 blocks from the trigger chunk, so each gate checks the triggers within the bar plus 160 blocks.
+                final int gateSpawnX = spawnX, gateSpawnZ = spawnZ;
+                final List<int[]> nearFirst = new ArrayList<>(triggers);
+                nearFirst.sort(
+                    Comparator
+                        .comparingDouble(t -> Math.hypot(t[0] * 16 + 8 - gateSpawnX, t[1] * 16 + 8 - gateSpawnZ)));
                 final java.util.LinkedHashMap<Long, RoguelikePrefilter.Result> ready = new java.util.LinkedHashMap<>();
                 final String enchGate = System.getProperty("probe.prefilter.gate.enchant");
                 if (enchGate != null && !enchGate.isEmpty() && !"false".equals(enchGate)) {
                     final int want = Integer.parseInt(enchGate.trim());
                     boolean pass = false;
-                    for (final int[] t : triggers) {
-                        if (Math.hypot(t[0] * 16 + 8 - spawnX, t[1] * 16 + 8 - spawnZ) > want + 160) continue;
-                        final RoguelikePrefilter.Result r = generateDungeonTimed(world, seed, t);
+                    for (final int[] t : nearFirst) {
+                        if (Math.hypot(t[0] * 16 + 8 - spawnX, t[1] * 16 + 8 - spawnZ) > want + 160) break;
+                        final RoguelikePrefilter.Result r = generateDungeonTimed(world, seed, t, false);
                         ready.put(((long) t[0] << 32) | (t[1] & 0xFFFFFFFFL), r);
                         for (final int[] p : r.enchantTables) {
                             if (Math.hypot(p[0] - spawnX, p[2] - spawnZ) <= want) pass = true;
@@ -2749,6 +2781,28 @@ public final class Prefilter {
                         if (pass) break;
                     }
                     if (!pass) return "{\"seed\": " + seed + ", \"kill\": \"enchant\"}";
+                }
+                // Tower gate, TOWER,DIST. A place-only run resolves the settings and the tower of a dungeon without
+                // building the rooms. The gate builds the first dungeon of tower TOWER whose entrance is within DIST in
+                // full, so the row has the chests and enchanting tables of that dungeon.
+                final String towerGate = System.getProperty("probe.prefilter.gate.tower");
+                if (towerGate != null && !towerGate.isEmpty() && !"false".equals(towerGate)) {
+                    final String[] spec = towerGate.split(",");
+                    final String wantTower = spec[0].trim();
+                    final int want = Integer.parseInt(spec[1].trim());
+                    boolean pass = false;
+                    for (final int[] t : nearFirst) {
+                        if (Math.hypot(t[0] * 16 + 8 - spawnX, t[1] * 16 + 8 - spawnZ) > want + 160) break;
+                        final RoguelikePrefilter.Result placed = generateDungeonTimed(world, seed, t, true);
+                        if (!(wantTower.equals(placed.tower)
+                            && Math.hypot(placed.entranceX - spawnX, placed.entranceZ - spawnZ) <= want)) continue;
+                        ready.put(
+                            ((long) t[0] << 32) | (t[1] & 0xFFFFFFFFL),
+                            generateDungeonTimed(world, seed, t, false));
+                        pass = true;
+                        break;
+                    }
+                    if (!pass) return "{\"seed\": " + seed + ", \"kill\": \"tower\"}";
                 }
                 // --- Hammer% tool-loot gate: TOOLS-chest category counts aggregated over EVERY dungeon whose
                 // loot can sit within dist of spawn (trigger within dist+160 — generateNear's reach), then one
@@ -2789,7 +2843,7 @@ public final class Prefilter {
                         final Long tk = ((long) t[0] << 32) | (t[1] & 0xFFFFFFFFL);
                         RoguelikePrefilter.Result r = ready.get(tk);
                         if (r == null) {
-                            r = generateDungeonTimed(world, seed, t);
+                            r = generateDungeonTimed(world, seed, t, false);
                             ready.put(tk, r);
                         }
                         dungeonsBuilt++;
@@ -2827,11 +2881,15 @@ public final class Prefilter {
                             + "}";
                     }
                 }
+                final boolean fill = !"false".equals(System.getProperty("probe.prefilter.dungeon.fill"));
                 final List<String> dungeons = new ArrayList<>();
                 for (final int[] t : triggers) {
                     final Long tk = ((long) t[0] << 32) | (t[1] & 0xFFFFFFFFL);
-                    final RoguelikePrefilter.Result r = ready.containsKey(tk) ? ready.get(tk)
-                        : generateDungeonTimed(world, seed, t);
+                    RoguelikePrefilter.Result r = ready.get(tk);
+                    if (r == null) {
+                        if (!fill) continue;
+                        r = generateDungeonTimed(world, seed, t, false);
+                    }
                     final StringBuilder d = new StringBuilder(128);
                     d.append("{\"trigger\": [")
                         .append(r.triggerX)
