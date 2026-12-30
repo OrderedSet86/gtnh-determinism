@@ -662,13 +662,9 @@ def assemble(instance, dest, pack_version=None, force=False):
         )
     log(f"  mods: {copied_bytes / 1e6:.0f} MB copied")
     if unknown:
-        log(f"  kept {len(unknown)} jar(s) the {version} manifest does not list:")
+        log(f"  also copied {len(unknown)} mod(s) that pack {version} doesn't include:")
         for name in unknown:
             log(f"    {name}")
-        log("    These are mods you added yourself, and they are kept so the map describes the")
-        log("    world you actually play. Forge skips properly-declared client-only mods by itself,")
-        log("    and if an undeclared one crashes the boot it is set aside automatically -- your")
-        log("    instance is never modified either way.")
 
     # ---- the SERVER-side mods a client install by definition does not have
     for filename, info in sorted(sides.items()):

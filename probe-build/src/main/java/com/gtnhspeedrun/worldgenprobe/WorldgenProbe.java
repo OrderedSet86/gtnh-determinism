@@ -1328,6 +1328,14 @@ public class WorldgenProbe {
         } catch (ClassNotFoundException e) {
             LOG.warn("[probe] GT++ WorldGen_Ores not present — skipping its vein-cache reset");
         }
+        // Et Futurum keys the cache by dimension id. The first generate() of the next world loads each chunk in the
+        // cache, and an early chunk load changes the population order
+        final Class<?> lateGenerator = findClass("ganymedes01.etfuturum.world.EtFuturumLateWorldGenerator");
+        if (lateGenerator != null) {
+            final Field redoCache = lateGenerator.getDeclaredField("deepslateRedoCache");
+            redoCache.setAccessible(true);
+            ((Map<?, ?>) redoCache.get(null)).clear();
+        }
         // Diagnostic sweep (log-only — clearing registry lists would break worldgen): report every non-empty
         // Map/Collection instance field on the registered IWorldGenerators, so the cross-seed culprit shows by name.
         for (Object g : allRegisteredGenerators()) {

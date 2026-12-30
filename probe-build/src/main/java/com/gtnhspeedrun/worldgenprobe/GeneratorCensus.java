@@ -25,16 +25,11 @@ import org.apache.logging.log4j.Logger;
  * runtime structures that decide order, so the source list can be reconciled against what the game will do.
  *
  * <p>
- * <b>The FML generator list.</b> {@code GameRegistry.generateWorld} reseeds its own Random before every
- * {@code IWorldGenerator}, so those generators cannot corrupt each other's draw counts — only their write
- * order matters, and first-writer-wins makes that order load-bearing. The order comes from
- * {@code computeSortedGeneratorList}: an {@code ArrayList} copy of a {@code HashSet}, stable-sorted by
- * weight. Stable sort means equal weights keep the HashSet's iteration order, which is
- * {@code System.identityHashCode} order. So every tie block is ordered by an identity hash. Per
- * {@code docs/HANDOFF.md} that order is NOT per-launch random — HotSpot's default {@code hashCode=5} is a
- * fixed-seed xorshift, identical across launches of one JVM — but it does differ by JVM VERSION. Running
- * this under Java 17 and Java 21 and diffing the two dumps settles whether the tie blocks reorder, without
- * generating a single chunk.
+ * <b>The FML generator list.</b> {@code GameRegistry.generateWorld} reseeds the {@code Random} before each
+ * {@code IWorldGenerator}, so a generator can't change the draws of another generator. A generator can still replace a
+ * block of an earlier generator. {@code computeSortedGeneratorList} sorts by weight. In stock Forge, the order within
+ * one weight is the identity-hash order of a {@code HashSet}, and differs between two launches of one JVM. The fix jar
+ * sorts within one weight by class name. Compare the dumps of several launches to check the order.
  *
  * <p>
  * The list is normally null until the first chunk populates, so this calls {@code computeSortedGeneratorList}
@@ -241,9 +236,8 @@ public final class GeneratorCensus {
     // ---------------------------------------------------------------- misc
 
     /**
-     * Which identity-hash generator this JVM is using. Only reported, never assumed: the whole point of the
-     * two-JVM comparison is that the DEFAULT differs between versions, and a dump that does not say which
-     * mode produced it cannot be compared to another one.
+     * Return the value of the launch flag {@code -XX:hashCode}, or {@code default}. Mode 3 is a counter, so two
+     * launches with mode 3 can have the same order in stock Forge.
      */
     private static String hashCodeMode() {
         // Read back the launch flag rather than query HotSpotDiagnosticMXBean. Two attempts at the

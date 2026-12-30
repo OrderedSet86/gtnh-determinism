@@ -13,8 +13,11 @@ import net.minecraftforge.common.ChestGenHooks;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.gtnhspeedrun.determinism.worldgen.DeepslateRedo;
 import com.gtnhspeedrun.determinism.worldgen.PendingSlices;
+import com.gtnhspeedrun.determinism.worldgen.PopulationDeferral;
 
+import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.event.FMLLoadCompleteEvent;
 import cpw.mods.fml.common.event.FMLServerAboutToStartEvent;
@@ -172,6 +175,8 @@ public class GtnhDeterminism {
         gtnhdet$logBuildStamp();
         // A worldgen crash can leave a dungeon's atomic slice window open; never let that outlive the world.
         PendingSlices.resetAtomicWindow();
+        if (Loader.isModLoaded("etfuturum")) DeepslateRedo.clearCache();
+        PopulationDeferral.reset();
         if (lootSnapshot == null) {
             LOG.warn("No load-complete loot snapshot — spawn-region loot may drift across worlds this session");
             return;
