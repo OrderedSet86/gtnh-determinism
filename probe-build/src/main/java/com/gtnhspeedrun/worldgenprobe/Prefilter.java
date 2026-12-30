@@ -16,6 +16,8 @@ import java.util.Random;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import javax.annotation.Nullable;
+
 import net.minecraft.entity.Entity;
 import net.minecraft.profiler.Profiler;
 import net.minecraft.world.World;
@@ -27,6 +29,8 @@ import net.minecraft.world.chunk.IChunkProvider;
 import net.minecraft.world.gen.structure.MapGenVillage;
 import net.minecraft.world.gen.structure.StructureBoundingBox;
 import net.minecraft.world.storage.ISaveHandler;
+
+import com.gtnhspeedrun.worldgenprobe.GateValues.Gate;
 
 /**
  * Stage-0 seed prefilter (seed-search-speed-plan.md §3.1, harness-speed.md §C): evaluate thousands of seeds per
@@ -1542,7 +1546,7 @@ public final class Prefilter {
 
         final long t0 = System.nanoTime();
         int done = 0;
-        try (FileWriter w = new FileWriter(outPath)) {
+        try (FileWriter w = new FileWriter(outPath); Progress progress = Progress.openForSeeds(seeds.size())) {
             final int tier1 = Integer.getInteger("probe.prefilter.tier1", -1);
             if (tier1 >= 0) {
                 WorldgenProbe.LOG.info(
@@ -1562,7 +1566,9 @@ public final class Prefilter {
                 resetRootFills();
                 w.write("\n");
                 done++;
+                progress.increment();
                 if (done % 500 == 0) {
+                    w.flush();
                     final double sps = done / ((System.nanoTime() - t0) / 1e9);
                     WorldgenProbe.LOG.info("[prefilter] {}/{} ({} seeds/s)", done, seeds.size(), (int) sps);
                 }
@@ -1625,6 +1631,7 @@ public final class Prefilter {
         final StringBuilder sb = new StringBuilder(256);
         sb.append("{\"seed\": ")
             .append(seed);
+        final GateValues gates = new GateValues(seed);
 
         // --- Hammer% worldless pre-gates (-Dprobe.prefilter.mineshaft=R chunks around the ORIGIN; -1 off).
         // Mineshaft and Roguelike triggers are pure (seed, chunk) arithmetic — no chunk generation, no
@@ -1639,23 +1646,21 @@ public final class Prefilter {
             Timing.add("mineshaft.trig", tMsTrig);
             final int gateMsTrig = Integer.getInteger("probe.prefilter.gate.mineshafttrig", -1);
             if (gateMsTrig >= 0) {
-                boolean ok = false;
-                for (final int[] t : mineshaftTriggers) {
-                    if (Math.max(Math.abs(t[0]), Math.abs(t[1])) <= gateMsTrig) {
-                        ok = true;
-                        break;
-                    }
-                }
-                if (!ok) return "{\"seed\": " + seed + ", \"kill\": \"mineshafttrig\"}";
+                final int nearest = GateValues.computeNearestToOrigin(mineshaftTriggers);
+                final String killRow = gates
+                    .createKillRow(Gate.MINESHAFTTRIG, nearest <= gateMsTrig, GateValues.formatChunks(nearest));
+                if (killRow != null) return killRow;
             }
         }
         final int gateRogueTrig = Integer.getInteger("probe.prefilter.gate.roguetrig", -1);
         if (gateRogueTrig >= 0 && RoguelikePrefilter.available()) {
             final long tRogueTrig = Timing.start();
-            final boolean ok = !RoguelikePrefilter.triggers(world, 0, 0, gateRogueTrig)
-                .isEmpty();
+            final int scanRadius = GateValues.IS_MEASURING ? Math.max(gateRogueTrig, radiusChunks) : gateRogueTrig;
+            final int nearest = GateValues.computeNearestToOrigin(RoguelikePrefilter.triggers(world, 0, 0, scanRadius));
             Timing.add("roguetrig", tRogueTrig);
-            if (!ok) return "{\"seed\": " + seed + ", \"kill\": \"roguetrig\"}";
+            final String killRow = gates
+                .createKillRow(Gate.ROGUETRIG, nearest <= gateRogueTrig, GateValues.formatChunks(nearest));
+            if (killRow != null) return killRow;
         }
 
         // --- villages: ask the REAL village generator (incl. InitMapGenEvent replacements like
@@ -1699,14 +1704,10 @@ public final class Prefilter {
             }
             Timing.add("village.cellscan", tCells);
             if (gateVillageDist >= 0) {
-                boolean ok = false;
-                for (final int[] v : villages) {
-                    if (Math.max(Math.abs(v[0]), Math.abs(v[1])) <= gateVillageDist) {
-                        ok = true;
-                        break;
-                    }
-                }
-                if (!ok) return "{\"seed\": " + seed + ", \"kill\": \"village\"}";
+                final int nearest = GateValues.computeNearestToOrigin(villages);
+                final String killRow = gates
+                    .createKillRow(Gate.VILLAGE, nearest <= gateVillageDist, GateValues.formatChunks(nearest));
+                if (killRow != null) return killRow;
             }
             if (pieces && !villages.isEmpty()) {
                 final long tStarts = Timing.start();
@@ -1714,17 +1715,18 @@ public final class Prefilter {
                 Timing.add("villageStarts", tStarts);
             }
             if (gatePieces != null) {
-                boolean ok = false;
+                int villagesWithPiece = 0;
                 for (final String st : starts) {
                     for (final String name : gatePieces.split(",")) {
                         if (!name.isEmpty() && st.contains(name.trim() + "@")) {
-                            ok = true;
+                            villagesWithPiece++;
                             break;
                         }
                     }
-                    if (ok) break;
                 }
-                if (!ok) return "{\"seed\": " + seed + ", \"kill\": \"pieces\"}";
+                final String killRow = gates
+                    .createKillRow(Gate.PIECES, villagesWithPiece > 0, Integer.toString(villagesWithPiece));
+                if (killRow != null) return killRow;
             }
         } catch (Exception e) {
             WorldgenProbe.LOG.warn("[prefilter] village eval failed for {}: {}", seed, e.toString());
@@ -1909,8 +1911,13 @@ public final class Prefilter {
                         .append("]");
                 }
                 sb.append("]");
-                if (band.isEmpty() && !slimeGate.isEmpty()) {
-                    return "{\"seed\": " + seed + ", \"kill\": \"slimeband\", \"islands\": " + islands.size() + "}";
+                if (!slimeGate.isEmpty()) {
+                    final String killRow = gates.createKillRow(
+                        Gate.SLIMEBAND,
+                        !band.isEmpty(),
+                        Integer.toString(band.size()),
+                        ", \"islands\": " + islands.size());
+                    if (killRow != null) return killRow;
                 }
                 // Triggers near each band island; construct each at most once; entrance vs ellipse.
                 final Map<Long, RoguelikePrefilter.Result> built = new LinkedHashMap<>();
@@ -1970,15 +1977,18 @@ public final class Prefilter {
                 sb.append(", \"slime_tower_hits\": [")
                     .append(String.join(", ", towerHits))
                     .append("]");
-                if ("house".equals(slimeGate) && houseHits == 0) {
-                    return "{\"seed\": " + seed
-                        + ", \"kill\": \"slimehouse\", \"islands\": "
-                        + islands.size()
-                        + ", \"band\": "
-                        + band.size()
-                        + ", \"hits\": ["
-                        + String.join(", ", towerHits)
-                        + "]}";
+                if ("house".equals(slimeGate)) {
+                    final String killRow = gates.createKillRow(
+                        Gate.SLIMEHOUSE,
+                        houseHits > 0,
+                        Integer.toString(houseHits),
+                        ", \"islands\": " + islands.size()
+                            + ", \"band\": "
+                            + band.size()
+                            + ", \"hits\": ["
+                            + String.join(", ", towerHits)
+                            + "]");
+                    if (killRow != null) return killRow;
                 }
             } catch (Throwable t) {
                 WorldgenProbe.LOG.warn("[prefilter] slimehouse eval failed for {}: {}", seed, t.toString());
@@ -2099,15 +2109,18 @@ public final class Prefilter {
                         .append(", \"meteorites\": [")
                         .append(String.join(", ", rows))
                         .append("]");
-                    if (gateVol >= 0 && bestVol < gateVol) {
-                        return "{\"seed\": " + seed
-                            + ", \"kill\": \"meteorvol\", \"best_size\": "
-                            + (Math.round(bestSize * 1000) / 1000.0)
-                            + ", \"best_vol\": "
-                            + bestVol
-                            + ", \"candidates\": ["
-                            + String.join(", ", rows)
-                            + "]}";
+                    if (gateVol >= 0) {
+                        final String killRow = gates.createKillRow(
+                            Gate.METEORVOL,
+                            bestVol >= gateVol,
+                            bestVol < 0 ? "null" : Long.toString(bestVol),
+                            ", \"best_size\": " + (Math.round(bestSize * 1000) / 1000.0)
+                                + ", \"best_vol\": "
+                                + bestVol
+                                + ", \"candidates\": ["
+                                + String.join(", ", rows)
+                                + "]");
+                        if (killRow != null) return killRow;
                     }
                 }
             } catch (Throwable t) {
@@ -2264,18 +2277,26 @@ public final class Prefilter {
                 sb.append(", \"cliff_houses\": [")
                     .append(String.join(", ", houses))
                     .append("]");
-                if ((gateDrop >= 0 && bestDrop < gateDrop) || (gateStair >= 0 && bestStair < gateStair)
-                    || (gateVis >= 0 && bestStairVis < gateVis)) {
-                    return "{\"seed\": " + seed
-                        + ", \"kill\": \"cliffhouse\", \"best_drop\": "
-                        + (bestDrop == Integer.MIN_VALUE ? -999 : bestDrop)
-                        + ", \"best_stair\": "
-                        + (bestStair == Integer.MIN_VALUE ? -999 : bestStair)
-                        + ", \"best_vis\": "
-                        + (bestStairVis == Integer.MIN_VALUE ? -999 : bestStairVis)
-                        + ", \"houses\": "
-                        + houses.size()
-                        + "}";
+                if (gateDrop >= 0 || gateStair >= 0 || gateVis >= 0) {
+                    final String killRow = gates.createKillRow(
+                        Gate.CLIFFHOUSE,
+                        (gateDrop < 0 || bestDrop >= gateDrop) && (gateStair < 0 || bestStair >= gateStair)
+                            && (gateVis < 0 || bestStairVis >= gateVis),
+                        houses.isEmpty() ? "null"
+                            : "{\"drop\": " + bestDrop
+                                + ", \"stair\": "
+                                + bestStair
+                                + ", \"vis\": "
+                                + bestStairVis
+                                + "}",
+                        ", \"best_drop\": " + (bestDrop == Integer.MIN_VALUE ? -999 : bestDrop)
+                            + ", \"best_stair\": "
+                            + (bestStair == Integer.MIN_VALUE ? -999 : bestStair)
+                            + ", \"best_vis\": "
+                            + (bestStairVis == Integer.MIN_VALUE ? -999 : bestStairVis)
+                            + ", \"houses\": "
+                            + houses.size());
+                    if (killRow != null) return killRow;
                 }
             } catch (Throwable t) {
                 WorldgenProbe.LOG.warn("[prefilter] cliffhouse eval failed for {}: {}", seed, t.toString());
@@ -2376,9 +2397,9 @@ public final class Prefilter {
                             }
                         }
                     }
-                    if (localWater < gateWaterCols) {
-                        return "{\"seed\": " + seed + ", \"kill\": \"water\"}";
-                    }
+                    final String killRow = gates
+                        .createKillRow(Gate.WATER, localWater >= gateWaterCols, Integer.toString(localWater));
+                    if (killRow != null) return killRow;
                 }
 
                 scx0 = scx;
@@ -2401,7 +2422,8 @@ public final class Prefilter {
         final int scxF = scx0, sczF = scz0;
         final class TerrainDigest {
 
-            String killReason;
+            @Nullable
+            String killRow;
 
             String build(long seed) {
                 try {
@@ -2476,12 +2498,11 @@ public final class Prefilter {
                     }
                 }
                 Timing.add("terrain.digest", tDigest);
-                if (gateWaterCols >= 0 && waterTotal < gateWaterCols) {
-                    // The wide water gate now fires after the funnel rather than before it. It kills the
-                    // same seeds — it is a function of the digest alone — just later, and it is off by
-                    // default (-1). Reported through killReason so the caller still emits a "water" row.
-                    killReason = "water";
-                    return null;
+                // in measure mode, "water" already has the count of the smaller window of gate.waterradius
+                if (gateWaterCols >= 0 && !gates.isMeasured(Gate.WATER)) {
+                    killRow = gates
+                        .createKillRow(Gate.WATER, waterTotal >= gateWaterCols, Integer.toString(waterTotal));
+                    if (killRow != null) return null;
                 }
                 sb.append(", \"terrain\": [")
                     .append(String.join(", ", digest))
@@ -2548,7 +2569,7 @@ public final class Prefilter {
             final String[] pg = pieceGate.split(",");
             final String pieceName = pg[0].trim();
             final int pieceDist = Integer.parseInt(pg[1].trim());
-            boolean ok = false;
+            double nearest = Double.POSITIVE_INFINITY;
             for (final String st : starts) {
                 if (!st.contains(pieceName)) continue;
                 final int ci = st.indexOf("\"c\": [");
@@ -2558,13 +2579,12 @@ public final class Prefilter {
                         .split(",");
                     final int vx = Integer.parseInt(cc[0].trim()) * 16 + 8;
                     final int vz = Integer.parseInt(cc[1].trim()) * 16 + 8;
-                    if (Math.hypot(vx - spawnX, vz - spawnZ) <= pieceDist) {
-                        ok = true;
-                        break;
-                    }
+                    nearest = Math.min(nearest, Math.hypot(vx - spawnX, vz - spawnZ));
                 } catch (Exception ignored) {}
             }
-            if (!ok) return "{\"seed\": " + seed + ", \"kill\": \"villagepiece\"}";
+            final String killRow = gates
+                .createKillRow(Gate.VILLAGEPIECE, nearest <= pieceDist, GateValues.formatBlocks(nearest));
+            if (killRow != null) return killRow;
         }
 
         // --- Hammer% steel stage: Block of Steel aggregated over predicted village chests and mineshaft
@@ -2648,17 +2668,19 @@ public final class Prefilter {
                 .append(", \"steel_total\": ")
                 .append(steelTotal);
             Timing.add("mineshaft.sim", tSteel);
-            if (gateSteelN >= 0 && steelTotal < gateSteelN) {
-                return "{\"seed\": " + seed
-                    + ", \"kill\": \"steel\", \"blacksmith_steel\": "
-                    + blacksmithSteel
-                    + ", \"mineshaft_steel\": "
-                    + mineshaftSteel
-                    + ", \"steel_total\": "
-                    + steelTotal
-                    + ", \"mineshaft_starts\": "
-                    + msStarts.size()
-                    + "}";
+            if (gateSteelN >= 0) {
+                final String killRow = gates.createKillRow(
+                    Gate.STEEL,
+                    steelTotal >= gateSteelN,
+                    Integer.toString(steelTotal),
+                    ", \"blacksmith_steel\": " + blacksmithSteel
+                        + ", \"mineshaft_steel\": "
+                        + mineshaftSteel
+                        + ", \"steel_total\": "
+                        + steelTotal
+                        + ", \"mineshaft_starts\": "
+                        + msStarts.size());
+                if (killRow != null) return killRow;
             }
         }
 
@@ -2675,7 +2697,7 @@ public final class Prefilter {
             } else {
                 try {
                     final List<String> cells = new ArrayList<>();
-                    double nearestCoven = Double.MAX_VALUE;
+                    double nearestCoven = Double.POSITIVE_INFINITY;
                     for (final WitcheryPrefilter.Cell c : WitcheryPrefilter
                         .candidates(world, spawnX >> 4, spawnZ >> 4, witcheryRadius)) {
                         if ("WorldHandlerCoven".equals(c.winner)) {
@@ -2727,8 +2749,12 @@ public final class Prefilter {
                         if (!WitcheryPrefilter.REPLAY) {
                             WorldgenProbe.LOG.warn(
                                 "[prefilter] gate.witcherycircle needs -Dprobe.prefilter.witchery.replay=true; gate skipped");
-                        } else if (nearestCoven > Integer.parseInt(circleGate.trim())) {
-                            return "{\"seed\": " + seed + ", \"kill\": \"witcherycircle\"}";
+                        } else {
+                            final String killRow = gates.createKillRow(
+                                Gate.WITCHERYCIRCLE,
+                                nearestCoven <= Integer.parseInt(circleGate.trim()),
+                                GateValues.formatBlocks(nearestCoven));
+                            if (killRow != null) return killRow;
                         }
                     }
                 } catch (Throwable t) {
@@ -2755,12 +2781,17 @@ public final class Prefilter {
                 Timing.add("dungeon.triggers", tTrig);
                 sb.append(", \"dungeon_triggers\": ")
                     .append(triggers.size());
-                if (triggers.isEmpty() && Boolean.getBoolean("probe.prefilter.gate.dungeon")) {
-                    return "{\"seed\": " + seed + ", \"kill\": \"dungeon\"}";
+                if (Boolean.getBoolean("probe.prefilter.gate.dungeon")) {
+                    final String killRow = gates
+                        .createKillRow(Gate.DUNGEON, !triggers.isEmpty(), Integer.toString(triggers.size()));
+                    if (killRow != null) return killRow;
                 }
                 // Both gates below take the triggers nearest to spawn first. The prefilter stops at the first hit of a
                 // passing seed, and kills a failing seed before each later stage. generateNear can move a dungeon up to
                 // 160 blocks from the trigger chunk, so each gate checks the triggers within the bar plus 160 blocks.
+                // In measure mode, a gate checks triggers until a further trigger can't have a nearer dungeon. The
+                // value on a kill row is from the checked triggers only, so an unchecked dungeon beyond the bar can be
+                // nearer.
                 final int gateSpawnX = spawnX, gateSpawnZ = spawnZ;
                 final List<int[]> nearFirst = new ArrayList<>(triggers);
                 nearFirst.sort(
@@ -2770,17 +2801,20 @@ public final class Prefilter {
                 final String enchGate = System.getProperty("probe.prefilter.gate.enchant");
                 if (enchGate != null && !enchGate.isEmpty() && !"false".equals(enchGate)) {
                     final int want = Integer.parseInt(enchGate.trim());
-                    boolean pass = false;
+                    double nearest = Double.POSITIVE_INFINITY;
                     for (final int[] t : nearFirst) {
-                        if (Math.hypot(t[0] * 16 + 8 - spawnX, t[1] * 16 + 8 - spawnZ) > want + 160) break;
+                        final double maxDistance = GateValues.IS_MEASURING ? nearest : want;
+                        if (Math.hypot(t[0] * 16 + 8 - spawnX, t[1] * 16 + 8 - spawnZ) > maxDistance + 160) break;
                         final RoguelikePrefilter.Result r = generateDungeonTimed(world, seed, t, false);
                         ready.put(((long) t[0] << 32) | (t[1] & 0xFFFFFFFFL), r);
                         for (final int[] p : r.enchantTables) {
-                            if (Math.hypot(p[0] - spawnX, p[2] - spawnZ) <= want) pass = true;
+                            nearest = Math.min(nearest, Math.hypot(p[0] - spawnX, p[2] - spawnZ));
                         }
-                        if (pass) break;
+                        if (nearest <= want && !GateValues.IS_MEASURING) break;
                     }
-                    if (!pass) return "{\"seed\": " + seed + ", \"kill\": \"enchant\"}";
+                    final String killRow = gates
+                        .createKillRow(Gate.ENCHANT, nearest <= want, GateValues.formatBlocks(nearest));
+                    if (killRow != null) return killRow;
                 }
                 // Tower gate, TOWER,DIST. A place-only run resolves the settings and the tower of a dungeon without
                 // building the rooms. The gate builds the first dungeon of tower TOWER whose entrance is within DIST in
@@ -2790,19 +2824,24 @@ public final class Prefilter {
                     final String[] spec = towerGate.split(",");
                     final String wantTower = spec[0].trim();
                     final int want = Integer.parseInt(spec[1].trim());
-                    boolean pass = false;
+                    double nearest = Double.POSITIVE_INFINITY;
                     for (final int[] t : nearFirst) {
-                        if (Math.hypot(t[0] * 16 + 8 - spawnX, t[1] * 16 + 8 - spawnZ) > want + 160) break;
+                        final double maxDistance = GateValues.IS_MEASURING ? nearest : want;
+                        if (Math.hypot(t[0] * 16 + 8 - spawnX, t[1] * 16 + 8 - spawnZ) > maxDistance + 160) break;
                         final RoguelikePrefilter.Result placed = generateDungeonTimed(world, seed, t, true);
-                        if (!(wantTower.equals(placed.tower)
-                            && Math.hypot(placed.entranceX - spawnX, placed.entranceZ - spawnZ) <= want)) continue;
+                        if (!wantTower.equals(placed.tower)) continue;
+                        final double distance = Math.hypot(placed.entranceX - spawnX, placed.entranceZ - spawnZ);
+                        final boolean isFirstWithinBar = distance <= want && nearest > want;
+                        nearest = Math.min(nearest, distance);
+                        if (!isFirstWithinBar) continue;
                         ready.put(
                             ((long) t[0] << 32) | (t[1] & 0xFFFFFFFFL),
                             generateDungeonTimed(world, seed, t, false));
-                        pass = true;
-                        break;
+                        if (!GateValues.IS_MEASURING) break;
                     }
-                    if (!pass) return "{\"seed\": " + seed + ", \"kill\": \"tower\"}";
+                    final String killRow = gates
+                        .createKillRow(Gate.TOWER, nearest <= want, GateValues.formatBlocks(nearest));
+                    if (killRow != null) return killRow;
                 }
                 // --- Hammer% tool-loot gate: TOOLS-chest category counts aggregated over EVERY dungeon whose
                 // loot can sit within dist of spawn (trigger within dist+160 — generateNear's reach), then one
@@ -2864,22 +2903,21 @@ public final class Prefilter {
                         .append(", \"tough_rod\": ")
                         .append(agg[LootCounts.TOUGH_ROD])
                         .append("}");
-                    if (agg[LootCounts.ALUMITE_PLATE] < wantAlumite || agg[LootCounts.ANY_PLATE] < wantPlate
-                        || agg[LootCounts.HAMMER_HEAD] < wantHammer
-                        || agg[LootCounts.TOUGH_ROD] < wantRod) {
-                        return "{\"seed\": " + seed
-                            + ", \"kill\": \"toolloot\", \"alumite_plate\": "
-                            + agg[LootCounts.ALUMITE_PLATE]
-                            + ", \"plate\": "
-                            + agg[LootCounts.ANY_PLATE]
-                            + ", \"hammer_head\": "
-                            + agg[LootCounts.HAMMER_HEAD]
-                            + ", \"tough_rod\": "
-                            + agg[LootCounts.TOUGH_ROD]
-                            + ", \"dungeons\": "
-                            + dungeonsBuilt
-                            + "}";
-                    }
+                    final String countsJson = "\"alumite_plate\": " + agg[LootCounts.ALUMITE_PLATE]
+                        + ", \"plate\": "
+                        + agg[LootCounts.ANY_PLATE]
+                        + ", \"hammer_head\": "
+                        + agg[LootCounts.HAMMER_HEAD]
+                        + ", \"tough_rod\": "
+                        + agg[LootCounts.TOUGH_ROD];
+                    final String killRow = gates.createKillRow(
+                        Gate.TOOLLOOT,
+                        agg[LootCounts.ALUMITE_PLATE] >= wantAlumite && agg[LootCounts.ANY_PLATE] >= wantPlate
+                            && agg[LootCounts.HAMMER_HEAD] >= wantHammer
+                            && agg[LootCounts.TOUGH_ROD] >= wantRod,
+                        "{" + countsJson + "}",
+                        ", " + countsJson + ", \"dungeons\": " + dungeonsBuilt);
+                    if (killRow != null) return killRow;
                 }
                 final boolean fill = !"false".equals(System.getProperty("probe.prefilter.dungeon.fill"));
                 final List<String> dungeons = new ArrayList<>();
@@ -2972,7 +3010,11 @@ public final class Prefilter {
                 final int wantSide = Integer.parseInt(parts[0].trim());
                 final int maxGap = parts.length > 1 ? Integer.parseInt(parts[1].trim()) : -1;
                 final boolean ok = br.side >= wantSide && br.gap >= 0 && (maxGap < 0 || br.gap <= maxGap);
-                if (!ok) return "{\"seed\": " + seed + ", \"kill\": \"biomeregion\"}";
+                final String killRow = gates.createKillRow(
+                    Gate.BIOMEREGION,
+                    ok,
+                    "{\"side\": " + br.side + ", \"gap\": " + (br.gap < 0 ? "null" : br.gap) + "}");
+                if (killRow != null) return killRow;
             }
         }
 
@@ -3050,9 +3092,13 @@ public final class Prefilter {
             final TerrainDigest td = new TerrainDigest();
             final String terrainJson = td.build(seed);
             if (terrainJson == null) {
-                return "{\"seed\": " + seed + ", \"kill\": \"" + td.killReason + "\"}";
+                return td.killRow;
             }
             sb.insert(terrainAt, terrainJson);
+        }
+        if (GateValues.IS_MEASURING) {
+            sb.append(", \"gates\": ")
+                .append(gates.toJson());
         }
 
         sb.append("}");

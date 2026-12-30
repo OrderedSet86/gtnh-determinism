@@ -35,6 +35,7 @@ import org.apache.logging.log4j.Logger;
 
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Mod;
+import cpw.mods.fml.common.event.FMLConstructionEvent;
 import cpw.mods.fml.common.event.FMLLoadCompleteEvent;
 import cpw.mods.fml.common.event.FMLServerAboutToStartEvent;
 import cpw.mods.fml.common.event.FMLServerStartedEvent;
@@ -74,6 +75,11 @@ public class WorldgenProbe {
 
     /** EndlessIDs (2.9.0+/daily packs, replaces NEID) forbids raw section-array reads — see hashChunk. */
     private static final boolean ENDLESS_IDS = cpw.mods.fml.common.Loader.isModLoaded("endlessids");
+
+    /** The radius of {@code initialWorldChunkLoad} around spawn. */
+    private static final int PRELOAD_RADIUS_CHUNKS = 12;
+
+    private final SaveFolders saveFolders = new SaveFolders();
 
     /**
      * CRIU checkpoint barrier. With -Dprobe.criu=<control-dir>, this handler blocks the server thread after mod
@@ -194,6 +200,11 @@ public class WorldgenProbe {
         synchronized (POP_SEQ) {
             POP_SEQ.clear();
         }
+    }
+
+    @Mod.EventHandler
+    public void construct(FMLConstructionEvent event) {
+        ConsoleExit.exitWhenStdinCloses();
     }
 
     /**
@@ -646,13 +657,12 @@ public class WorldgenProbe {
             if (seedsSpec != null) {
                 runWarmBatch(parseSeeds(seedsSpec), order, radius, out);
             } else {
-                runProbe(
-                    probeTargetWorld(
-                        FMLCommonHandler.instance()
-                            .getMinecraftServerInstance().worldServers[0]),
-                    order,
-                    radius,
-                    out);
+                final WorldServer target = probeTargetWorld(
+                    FMLCommonHandler.instance()
+                        .getMinecraftServerInstance().worldServers[0]);
+                try (Progress progress = Progress.openForChunkLoads(target.getSeed(), countWalkChunks(order, radius))) {
+                    runProbe(target, order, radius, out, progress);
+                }
             }
         } catch (Exception e) {
             LOG.error("Probe failed", e);
@@ -665,14 +675,13 @@ public class WorldgenProbe {
 
     /**
      * Warm job-queue daemon (-Dprobe.daemon=<control-dir>): boot once, then park on the server thread polling
-     * <control-dir>/queue/ for job files. Each job is a one-line JSON:
-     * {"seed": N, "order": "rows", "radius": 8, "out": "/abs/path.json", "search": false, "tedetail": false,
-     * "teraw": "cx,cz", "cx": N, "cz": N, "dim": N} — only seed and out are required. "dim" selects the dimension
-     * to walk (0 = overworld, 7 = Twilight Forest); it must not name a dimension that "dim0only" excluded. Jobs
-     * run in filename sort order, each as
-     * a full warm cycle (teardown, static reset, recreate, probe). Job files move to done/ (or failed/) with a
-     * .status file (millis + error). Touch <control-dir>/stop to shut the daemon down. Worldgen must run on the
-     * server thread, so this loop intentionally never returns to the tick loop.
+     * <control-dir>/queue/ for job files. Each job is a one-line JSON: {"seed": N, "order": "rows", "radius": 8, "out":
+     * "/abs/path.json", "search": false, "tedetail": false, "teraw": "cx,cz", "cx": N, "cz": N, "dim": N, "progress":
+     * "/abs/progress.json"} — only seed and out are required. "dim" selects the dimension to walk (0 = overworld, 7 =
+     * Twilight Forest); it must not name a dimension that "dim0only" excluded. Jobs run in filename sort order, each as
+     * a full warm cycle (teardown, static reset, recreate, probe). Job files move to done/ (or failed/) with a .status
+     * file (millis + error). Touch <control-dir>/stop to shut the daemon down. Worldgen must run on the server thread,
+     * so this loop intentionally never returns to the tick loop.
      */
     private void runDaemon(File dir) throws Exception {
         final MinecraftServer server = FMLCommonHandler.instance()
@@ -770,18 +779,21 @@ public class WorldgenProbe {
                 setOrClear("probe.tefiltered", jsonField(json, "tefiltered"));
                 setOrClear("probe.cx", jsonField(json, "cx"));
                 setOrClear("probe.cz", jsonField(json, "cz"));
+                setOrClear("probe.progress", jsonField(json, "progress"));
                 final long seed = Long.parseLong(seedS);
                 clearPopSeq();
                 ensurePostBootLootSnapshot();
                 teardownAllWorlds(server);
                 resetStatics();
                 restoreLootTables(lootSnapForPreload(), "preload");
-                recreateWorlds(server, seed, worldType, genOpts);
-                restoreLootTables(lootSnapPost, "post-boot");
-                final WorldServer over = DimensionManager.getWorld(0);
-                if (over == null || over.getSeed() != seed)
-                    throw new IllegalStateException("recreated overworld missing or wrong seed");
-                runProbe(probeTargetWorld(over), order, radius, outS);
+                try (Progress progress = openWarmProgress(seed, order, radius)) {
+                    recreateWorlds(server, seed, worldType, genOpts, progress);
+                    restoreLootTables(lootSnapPost, "post-boot");
+                    final WorldServer over = DimensionManager.getWorld(0);
+                    if (over == null || over.getSeed() != seed)
+                        throw new IllegalStateException("recreated overworld missing or wrong seed");
+                    runProbe(probeTargetWorld(over), order, radius, outS, progress);
+                }
             } catch (Exception e) {
                 error = e.toString();
                 LOG.error("[probe] job {} failed", job.getName(), e);
@@ -1008,23 +1020,34 @@ public class WorldgenProbe {
             } else {
                 restoreLootTables(lootSnapForPreload(), "preload"); // must match what a cold boot's preload used
             }
-            recreateWorlds(server, seeds[i], worldType, genOpts);
-            restoreLootTables(lootSnapPost, "post-boot"); // the walk generates with fully-loaded tables
-            final WorldServer over = DimensionManager.getWorld(0);
-            if (over == null || over.getSeed() != seeds[i])
-                throw new IllegalStateException("recreated overworld missing or wrong seed");
-            reportAe2MeteoriteGate(over);
-            LOG.info(
-                "[probe] warm slot {}/{}: seed {} world ready in {} ms",
-                i + 1,
-                seeds.length,
-                seeds[i],
-                System.currentTimeMillis() - t0);
-            String slotOut = outFor(outTemplate, seeds[i]);
-            // repeated seed in one batch (self-contamination tests): don't clobber the earlier slot's JSON
-            if (new File(slotOut).exists()) slotOut = slotOut + ".slot" + (i + 1);
-            runProbe(probeTargetWorld(over), order, radius, slotOut);
+            try (Progress progress = openWarmProgress(seeds[i], order, radius)) {
+                recreateWorlds(server, seeds[i], worldType, genOpts, progress);
+                restoreLootTables(lootSnapPost, "post-boot"); // the walk generates with fully-loaded tables
+                final WorldServer over = DimensionManager.getWorld(0);
+                if (over == null || over.getSeed() != seeds[i])
+                    throw new IllegalStateException("recreated overworld missing or wrong seed");
+                reportAe2MeteoriteGate(over);
+                LOG.info(
+                    "[probe] warm slot {}/{}: seed {} world ready in {} ms",
+                    i + 1,
+                    seeds.length,
+                    seeds[i],
+                    System.currentTimeMillis() - t0);
+                String slotOut = outFor(outTemplate, seeds[i]);
+                // repeated seed in one batch (self-contamination tests): don't clobber the earlier slot's JSON
+                if (new File(slotOut).exists()) slotOut = slotOut + ".slot" + (i + 1);
+                runProbe(probeTargetWorld(over), order, radius, slotOut, progress);
+            }
         }
+    }
+
+    private static Progress openWarmProgress(long seed, String order, int radius) {
+        final int preloadSide = 2 * PRELOAD_RADIUS_CHUNKS + 1;
+        return Progress.openForChunkLoads(seed, preloadSide * preloadSide + countWalkChunks(order, radius));
+    }
+
+    private static int countWalkChunks(String order, int radius) {
+        return buildWalk(order, radius + 1).size();
     }
 
     private static long[] parseSeeds(String spec) throws Exception {
@@ -1105,8 +1128,7 @@ public class WorldgenProbe {
         }
     }
 
-    private static void teardownAllWorlds(MinecraftServer server) throws Exception {
-        final File worldDir = new File(server.getFolderName());
+    private void teardownAllWorlds(MinecraftServer server) throws Exception {
         for (WorldServer ws : DimensionManager.getWorlds()) {
             if (Boolean.getBoolean("probe.leakcheck")
                 && (ws.provider.dimensionId == 0 || ws.provider.dimensionId == probeDim())) {
@@ -1118,8 +1140,7 @@ public class WorldgenProbe {
         }
         ThreadedFileIOBase.threadedIOInstance.waitForFinish();
         warnIfChunkIOPending();
-        deleteRecursively(worldDir);
-        if (worldDir.exists()) throw new IllegalStateException("could not delete " + worldDir.getAbsolutePath());
+        saveFolders.replace(server);
         // The stale-level.dat guard in recreateWorlds proves the save directory is gone; this proves the probe
         // dimension is actually deregistered, so the next slot cannot walk the previous seed's world.
         if (DimensionManager.getWorld(probeDim()) != null)
@@ -1147,14 +1168,6 @@ public class WorldgenProbe {
         } catch (Exception e) {
             LOG.warn("[probe] could not inspect ChunkIOExecutor: {}", e.toString());
         }
-    }
-
-    private static void deleteRecursively(File f) {
-        if (f.isDirectory()) {
-            final File[] children = f.listFiles();
-            if (children != null) for (File c : children) deleteRecursively(c);
-        }
-        f.delete();
     }
 
     /**
@@ -1767,7 +1780,8 @@ public class WorldgenProbe {
     }
 
     /** Replicates the loadAllWorlds body (it is protected) minus demo/bonus-chest/initialWorldChunkLoad. */
-    private static void recreateWorlds(MinecraftServer server, long seed, WorldType worldType, String genOpts) {
+    private static void recreateWorlds(MinecraftServer server, long seed, WorldType worldType, String genOpts,
+        Progress progress) {
         // Scope the fix jar's worldgen traces to the world we are about to generate. A warm run also generates
         // the server's own boot world, and instrumentation cannot otherwise tell the two apart — a trace corpus
         // that mixed them produced two wrong findings before it was caught. A system property keeps this
@@ -1813,9 +1827,11 @@ public class WorldgenProbe {
         // exact order before any probe walk, and 1.7.10 decoration is generation-order sensitive — skipping this
         // left warm worlds byte-different from cold ones near spawn.
         final net.minecraft.util.ChunkCoordinates spawn = over.getSpawnPoint();
-        for (int k = -192; k <= 192; k += 16) {
-            for (int l = -192; l <= 192; l += 16) {
+        final int preloadRadius = PRELOAD_RADIUS_CHUNKS * 16;
+        for (int k = -preloadRadius; k <= preloadRadius; k += 16) {
+            for (int l = -preloadRadius; l <= preloadRadius; l += 16) {
                 over.theChunkProviderServer.loadChunk(spawn.posX + k >> 4, spawn.posZ + l >> 4);
+                progress.increment();
             }
         }
     }
@@ -1910,7 +1926,7 @@ public class WorldgenProbe {
      * Generate the walk around the probe centre in {@code order}, out to {@code radius} chunks, then write the chunk
      * hashes and the requested reports to {@code out}.
      */
-    private void runProbe(WorldServer world, String order, int radius, String out) throws Exception {
+    private void runProbe(WorldServer world, String order, int radius, String out, Progress progress) throws Exception {
         // Full-gen runs need the raise too: the prefilter path gets it via OreVeinTableDump.dumpOnce,
         // but a dim-7 ground-truth walk goes through here.
         if (Boolean.getBoolean("probe.gtdebug")) OreVeinTableDump.enableGtDebugLogging();
@@ -1978,6 +1994,7 @@ public class WorldgenProbe {
         int n = 0;
         for (int[] c : walk) {
             world.theChunkProviderServer.loadChunk(c[0], c[1]);
+            progress.increment();
             if (++n % 100 == 0) LOG.info("[probe] generated {}/{} chunks", n, walk.size());
         }
         // -Dprobe.randstate=<path>: fingerprint world.rand the instant generation finishes, before anything
