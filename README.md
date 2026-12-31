@@ -1,6 +1,6 @@
 # gtnh-determinism
 
-Speedrun mod for GT: New Horizons 2.8.4, 2.9.0 and 2.9.2. Makes worldgen deterministic based on seed, except for
+Speedrun mod for GT: New Horizons 2.8.4, 2.9.3. Makes worldgen deterministic based on seed, except for
 the blocks under [Known remaining nondeterminism](#known-remaining-nondeterminism).
 
 Discord: https://discord.gg/PbMWTcnZgC
