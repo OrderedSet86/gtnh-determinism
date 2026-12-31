@@ -64,7 +64,10 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-DAXXL = "https://raw.githubusercontent.com/GTNewHorizons/DreamAssemblerXXL/master"
+# TODO: support packs after 2.9.3. DreamAssemblerXXL commit 959a0f9e3e replaced gtnh-assets.json with `catalog/`, and
+# changed the format of the release manifests.
+DAXXL_COMMIT = "a7888663af422e8f4881cea136743f3cdeb85173"
+DAXXL = f"https://raw.githubusercontent.com/GTNewHorizons/DreamAssemblerXXL/{DAXXL_COMMIT}"
 ASSETS_URL = f"{DAXXL}/gtnh-assets.json"
 MODPACK_URL = f"{DAXXL}/gtnh-modpack.json"
 MANIFEST_URL = f"{DAXXL}/releases/manifests/{{version}}.json"
@@ -331,6 +334,7 @@ def resolve_mods(pack_version):
     except RuntimeError as e:
         die(
             f"no release manifest for pack version {pack_version!r} ({e}).\n"
+            "  Packs after 2.9.3 aren't supported yet.\n"
             "  Daily and experimental builds are not released manifests; pass --pack-version with a\n"
             "  stable release, or generate the routemap from a stable instance. A bundle built against\n"
             "  the wrong pack version does not describe the world you will load."
@@ -339,6 +343,11 @@ def resolve_mods(pack_version):
     entries = {}
     for key in ("github_mods", "external_mods"):
         entries.update(manifest.get(key, {}))
+    if not entries:
+        die(
+            f"the release manifest of pack {pack_version} doesn't have a mod under github_mods or external_mods.\n"
+            f"  Check the manifest format: {MANIFEST_URL.format(version=pack_version)}"
+        )
 
     # filename -> mod name across EVERY known version, so a point-release mismatch between the
     # manifest and what the player actually has still identifies the mod.
