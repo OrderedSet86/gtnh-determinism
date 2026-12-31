@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// validLocation() and gtnhdet$ground() are adapted from Roguelike Dungeons,
+// https://github.com/GTNewHorizons/Roguelike-Dungeons
 package com.gtnhspeedrun.determinism.mixins.worldgen;
 
 import java.util.Arrays;

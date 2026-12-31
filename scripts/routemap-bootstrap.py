@@ -29,7 +29,7 @@ WHAT CANNOT COME FROM THE CLIENT, and where it comes from instead:
   libraries/ (14 jars)          resolved per REPOS below; Forge maven has 13 of them and
                                 `lzma:lzma:0.0.1` only exists on libraries.minecraft.net
   java9args.txt                 generated from the launch jar's own Add-Opens manifest attribute
-  JourneyMapServer, Morpheus    the two SERVER-side mods, downloaded from the asset index
+  JourneyMapServer, Morpheus    the two SERVER-side mods, downloaded from the URLs in DreamAssemblerXXL's catalog
 
 The library list is the launch jar's `Class-Path`, not a hand-maintained table and not Forge's
 `version.json`. Note it is only 14 jars while a real server pack ships 25: launchwrapper, ASM and
@@ -50,6 +50,7 @@ then died with supersolarpanel demanding it.
 import argparse
 import configparser
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -59,18 +60,18 @@ import shutil
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# TODO: support packs after 2.9.3. DreamAssemblerXXL commit 959a0f9e3e replaced gtnh-assets.json with `catalog/`, and
-# changed the format of the release manifests.
-DAXXL_COMMIT = "a7888663af422e8f4881cea136743f3cdeb85173"
-DAXXL = f"https://raw.githubusercontent.com/GTNewHorizons/DreamAssemblerXXL/{DAXXL_COMMIT}"
-ASSETS_URL = f"{DAXXL}/gtnh-assets.json"
-MODPACK_URL = f"{DAXXL}/gtnh-modpack.json"
-MANIFEST_URL = f"{DAXXL}/releases/manifests/{{version}}.json"
+DAXXL = "https://raw.githubusercontent.com/GTNewHorizons/DreamAssemblerXXL"
+# `schema_version` in DreamAssemblerXXL's catalog/format.json
+CATALOG_FORMAT = 2
+# a commit with that format, for when the master branch has another format
+DAXXL_COMMIT = "25786c1457e569f427665dcaac1f6bad8a8034e9"
 MOJANG_MANIFEST = "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json"
 
 # Ordered: first hit wins. Forge maven carries 13 of the 14; lzma 0.0.1 exists only in Mojang's
@@ -138,15 +139,29 @@ def _ssl_context():
 _SSL = _ssl_context()
 
 
-def fetch(url, binary=True):
+def download(url, timeout_seconds):
+    """
+    Raises:
+        NotFoundError: the server doesn't have the file.
+        RuntimeError: the download failed.
+    """
     req = urllib.request.Request(url, headers=UA)
     try:
-        with urllib.request.urlopen(req, timeout=60, context=_SSL) as r:
-            data = r.read()
+        with urllib.request.urlopen(req, timeout=timeout_seconds, context=_SSL) as r:
+            return r.read()
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"{url} -> HTTP {e.code}") from e
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"{url} -> {e.reason}") from e
+        error_class = NotFoundError if e.code == 404 else RuntimeError
+        raise error_class(f"{url} -> HTTP {e.code}") from e
+    except (OSError, http.client.HTTPException) as e:
+        raise RuntimeError(f"{url} -> {e}") from e
+
+
+class NotFoundError(RuntimeError):
+    pass
+
+
+def fetch(url, binary=True):
+    data = download(url, timeout_seconds=60)
     return data if binary else data.decode("utf-8")
 
 
@@ -325,66 +340,103 @@ def find_jre(instance):
 # ------------------------------------------------------------------------------- mod resolution
 
 
-def resolve_mods(pack_version):
-    """(filename -> side) for every mod the pack declares at this version."""
-    assets = fetch_json(ASSETS_URL)
-    by_name = {m["name"]: m for m in assets["mods"]}
+def find_daxxl_url():
+    """The URL of DreamAssemblerXXL's master branch, or of DAXXL_COMMIT if this script can't read the master branch."""
+    master_url = f"{DAXXL}/master"
     try:
-        manifest = fetch_json(MANIFEST_URL.format(version=pack_version))
+        catalog_format = fetch_json(f"{master_url}/catalog/format.json").get("schema_version")
+        problem = f"catalog format {catalog_format}, expected {CATALOG_FORMAT}"
+    except RuntimeError as e:
+        catalog_format, problem = None, e
+    if catalog_format == CATALOG_FORMAT:
+        return master_url
+    log(f"  warning: can't use the current mod lists of DreamAssemblerXXL ({problem}).")
+    log(f"    Using the lists of commit {DAXXL_COMMIT[:10]}. New packs aren't in those lists.")
+    return f"{DAXXL}/{DAXXL_COMMIT}"
+
+
+def resolve_mods(pack_version, daxxl_url):
+    """Map the jar filename of each mod in the pack to the side, the download URL, and the catalog ID of the mod."""
+    manifest_url = f"{daxxl_url}/releases/manifests/{pack_version}.json"
+    try:
+        manifest = fetch_json(manifest_url)
     except RuntimeError as e:
         die(
             f"no release manifest for pack version {pack_version!r} ({e}).\n"
-            "  Packs after 2.9.3 aren't supported yet.\n"
             "  Daily and experimental builds are not released manifests; pass --pack-version with a\n"
             "  stable release, or generate the routemap from a stable instance. A bundle built against\n"
             "  the wrong pack version does not describe the world you will load."
         )
-
-    entries = {}
-    for key in ("github_mods", "external_mods"):
-        entries.update(manifest.get(key, {}))
+    entries = manifest_entries(manifest)
     if not entries:
-        die(
-            f"the release manifest of pack {pack_version} doesn't have a mod under github_mods or external_mods.\n"
-            f"  Check the manifest format: {MANIFEST_URL.format(version=pack_version)}"
-        )
+        die(f"the release manifest of pack {pack_version} doesn't list any mods.\n  Check its format: {manifest_url}")
 
-    # filename -> mod name across EVERY known version, so a point-release mismatch between the
-    # manifest and what the player actually has still identifies the mod.
-    any_version = {
-        v["filename"]: mod["name"]
-        for mod in assets["mods"]
-        for v in mod.get("versions", [])
-        if v.get("filename")
-    }
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        version_lists = list(pool.map(lambda mod_id: fetch_mod_versions(daxxl_url, mod_id), entries))
     sides, unresolved = {}, []
-    for name, info in entries.items():
-        mod = by_name.get(name)
-        if mod is None:
-            unresolved.append(f"{name}: not in the asset index")
+    for (mod_id, entry), versions in zip(entries.items(), version_lists):
+        if versions is None:
+            unresolved.append(f"{mod_id}: not in the catalog")
             continue
-        version = next((v for v in mod["versions"] if v.get("version_tag") == info["version"]), None)
+        version = next((v for v in versions if v["version_tag"] == entry["version"]), None)
         if version is None:
-            unresolved.append(f"{name}: no asset entry for version {info['version']}")
+            unresolved.append(f"{mod_id}: the catalog doesn't have version {entry['version']}")
             continue
         sides[version["filename"]] = {
-            "side": info.get("side") or mod.get("side"),
-            "url": version.get("download_url"),
-            "name": name,
+            "side": entry["side"],
+            "url": version["origin"].get("download_url"),
+            "name": mod_id,
         }
     if unresolved:
-        # Not fatal on its own -- a stale asset index costs us a jar, and the boot test will say so --
+        # Not fatal on its own -- a stale catalog costs us a jar, and the boot test will say so --
         # but it must be visible rather than silently shrinking the mod set.
         log(f"  warning: {len(unresolved)} manifest entries did not resolve to a filename:")
         for u in unresolved[:10]:
             log(f"    {u}")
-    return sides, any_version
+    return sides
 
 
-def server_file_exclusions():
+def manifest_entries(manifest):
+    """Map the catalog ID of each mod in a release manifest to the version and the side of the mod."""
+    if "mods" in manifest:
+        return {
+            mod_id: {"version": info["version_tag"], "side": info["side"]} for mod_id, info in manifest["mods"].items()
+        }
+    # the manifest of 2.8.4 has mod names in place of catalog IDs
+    named_entries = {**manifest.get("github_mods", {}), **manifest.get("external_mods", {})}
+    return {catalog_id(name): info for name, info in named_entries.items()}
+
+
+def catalog_id(mod_name):
+    # from ID_OVERRIDES in DreamAssemblerXXL's catalog_store.py
+    IRREGULAR_IDS = {"Mobs Info": "mobs-info-curse", "Salis-Arcana": "salis-arcana-github"}
+    return IRREGULAR_IDS.get(mod_name) or re.sub(r"[^a-z0-9]+", "-", mod_name.lower()).strip("-")
+
+
+def fetch_mod_versions(daxxl_url, mod_id):
+    """The catalog's records of a mod's versions, or None if the catalog doesn't have the mod.
+
+    Raises:
+        RuntimeError: the last attempt to download the records failed.
+    """
+    PAUSES_SECONDS = (1, 3, 10)
+    for pause_seconds in (*PAUSES_SECONDS, None):
+        try:
+            # a TLS handshake with GitHub can stall when several start at once
+            records = download(f"{daxxl_url}/catalog/versions/{mod_id}.jsonl", timeout_seconds=10)
+            return [json.loads(line) for line in records.splitlines()]
+        except NotFoundError:
+            return None
+        except RuntimeError:
+            if pause_seconds is None:
+                raise
+            time.sleep(pause_seconds)
+
+
+def server_file_exclusions(daxxl_url):
     """Paths the pack itself strips from a server build (file-level, separate from the side field)."""
     try:
-        mp = fetch_json(MODPACK_URL)
+        mp = fetch_json(f"{daxxl_url}/gtnh-modpack.json")
     except RuntimeError:
         return set()
     return set(mp.get("server_exclusions", [])) | set(mp.get("server_java8_exclusions", []))
@@ -576,8 +628,9 @@ def assemble(instance, dest, pack_version=None, force=False):
 
     log(f"assembling a {version} server from {instance['name']}")
     log("  resolving the pack's mod list")
-    sides, any_version = resolve_mods(version)
-    excluded = server_file_exclusions()
+    daxxl_url = find_daxxl_url()
+    sides = resolve_mods(version, daxxl_url)
+    excluded = server_file_exclusions(daxxl_url)
 
     # ---- mods
     src_mods, dst_mods = mc / "mods", dest / "mods"
@@ -634,7 +687,7 @@ def assemble(instance, dest, pack_version=None, force=False):
     #   * a different point release of the right mod. The manifest pinned AdvancedSolarPanel 3.5.1
     #     while the instance had 3.5.1a, so exact-filename matching called the same mod both
     #     "unknown, dropped" and "required, missing" at once.
-    # So compare by mod identity, using every filename the asset index knows for that mod.
+    # So compare by mod identity.
     present = {mod_stem(e.name) for e in src_mods.iterdir() if e.is_file() and e.name.endswith(".jar")}
     expected = {
         mod_stem(f): i["name"] for f, i in sides.items() if i["side"] in ("BOTH", "BOTH_JAVA9")
@@ -643,7 +696,7 @@ def assemble(instance, dest, pack_version=None, force=False):
     if absent:
         # A WARNING, not a hard stop. This heuristic has already misfired twice on a perfectly
         # healthy instance -- once on a SERVER-side mod a client never has, once on
-        # AdvancedSolarPanel 3.5.1a where the instance carried a build the asset index has never
+        # AdvancedSolarPanel 3.5.1a where the instance carried a build the catalog has never
         # heard of. Refusing to run on a guess is worse than the failure it prevents, and the boot
         # failure it explains is fast and loud anyway; the point is to make the connection
         # obvious when it happens.

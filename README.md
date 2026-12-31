@@ -279,3 +279,17 @@ Batch tooling (boot the 200-mod pack once, then ~10 s per world):
   effects and balance-equivalence evidence
 
 All probe scripts need `PROBE_JAVA` pointed at a Java 17-21 runtime (the pack's supported range).
+
+## License
+
+Code written for this repository is under [LGPL-3.0](COPYING.LESSER). LGPL-3.0 refers to the text of
+[GPL-3.0](COPYING). These parts have another license:
+
+- `gtnhdeterminism-*.jar` is under GPL-3.0, because four classes in `fix-build/` are adapted from GPL-3.0 mods:
+  `DungeonMixin`, `WorldEditorMixin`, and `TreasureManagerMixin` from Roguelike Dungeons, and
+  `Rwg2VillageWaterMixin` from RWG2. Each of the four classes has a GPL-3.0 line at the top of the file.
+- `probe-build/` and `worldgenprobe-*.jar` are under GPL-3.0. Two of the mixins reproduce methods of RWG.
+- `seedsearch/rwg-analytic/` is under [GPL-3.0](seedsearch/rwg-analytic/COPYING). `src/rwg` has classes of RWG.
+- The build files in each `*-build/` folder come from the GTNH mod template. The template's MIT license is in
+  `LICENSE-ExampleMod`.
+- The fix jar and the probe jar include classes of JvmDowngrader. JvmDowngrader is under LGPL-2.1.

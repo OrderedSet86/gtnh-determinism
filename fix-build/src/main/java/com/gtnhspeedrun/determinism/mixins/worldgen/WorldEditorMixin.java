@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// setBlock() is adapted from Roguelike Dungeons, https://github.com/GTNewHorizons/Roguelike-Dungeons
 package com.gtnhspeedrun.determinism.mixins.worldgen;
 
 import java.util.HashMap;

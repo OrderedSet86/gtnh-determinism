@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// gtnhdet$hasWater() is adapted from RWG2, https://github.com/GTNewHorizons/Realistic-World-Gen-2
 package com.gtnhspeedrun.determinism.mixins.worldgen;
 
 import net.minecraft.block.material.Material;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// addItemToAll() and gtnhdet$addItemStable() are adapted from Roguelike Dungeons,
+// https://github.com/GTNewHorizons/Roguelike-Dungeons
 package com.gtnhspeedrun.determinism.mixins.worldgen;
 
 import java.util.Comparator;
